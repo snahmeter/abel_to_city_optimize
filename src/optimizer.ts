@@ -1,0 +1,1372 @@
+import type { FetchedPnWBundle, RawCity, RawNation } from "./pnwApi";
+
+export type BuildMap = Record<string, number>;
+
+export const ALL_BUILD_KEYS = [
+  "coal_power",
+  "oil_power",
+  "nuclear_power",
+  "wind_power",
+  "coal_mine",
+  "oil_well",
+  "uranium_mine",
+  "iron_mine",
+  "bauxite_mine",
+  "lead_mine",
+  "farm",
+  "oil_refinery",
+  "steel_mill",
+  "aluminum_refinery",
+  "munitions_factory",
+  "police_station",
+  "hospital",
+  "recycling_center",
+  "subway",
+  "supermarket",
+  "bank",
+  "shopping_mall",
+  "stadium",
+  "barracks",
+  "factory",
+  "hangar",
+  "drydock",
+] as const;
+
+export const SHORT_LABELS: Record<string, string> = {
+  nuclear_power: "Nuke Pwr",
+  wind_power: "Wind Pwr",
+  coal_power: "Coal Pwr",
+  oil_power: "Oil Pwr",
+  coal_mine: "Coal Mine",
+  oil_well: "Oil Well",
+  uranium_mine: "Uran Mine",
+  iron_mine: "Iron Mine",
+  bauxite_mine: "Baux Mine",
+  lead_mine: "Lead Mine",
+  farm: "Farm",
+  oil_refinery: "Oil Ref",
+  steel_mill: "Steel Mill",
+  aluminum_refinery: "Alu Ref",
+  munitions_factory: "Mun Fac",
+  police_station: "Police",
+  hospital: "Hospital",
+  recycling_center: "Recycle",
+  subway: "Subway",
+  supermarket: "Market",
+  bank: "Bank",
+  shopping_mall: "Mall",
+  stadium: "Stadium",
+  barracks: "Barracks",
+  factory: "Factory",
+  hangar: "Hangar",
+  drydock: "Drydock",
+};
+
+const CONTINENT_RAW_MINES: Record<string, string[]> = {
+  na: ["coal_mine", "iron_mine", "uranium_mine"],
+  sa: ["oil_well", "bauxite_mine", "lead_mine"],
+  eu: ["coal_mine", "iron_mine", "lead_mine"],
+  af: ["oil_well", "bauxite_mine", "uranium_mine"],
+  as: ["oil_well", "iron_mine", "uranium_mine"],
+  au: ["coal_mine", "bauxite_mine", "lead_mine"],
+  an: ["coal_mine", "oil_well", "uranium_mine"],
+};
+
+const CONTINENT_RAD_KEY: Record<string, string> = {
+  na: "north_america",
+  sa: "south_america",
+  eu: "europe",
+  af: "africa",
+  as: "asia",
+  au: "australia",
+  an: "antarctica",
+};
+
+const RAW_SPECS: Record<
+  string,
+  { cap: number; upkeep: number; poll: number; res: string; baseOut: number }
+> = {
+  coal_mine: { cap: 10, upkeep: 400, poll: 12, res: "coal", baseOut: 3.0 },
+  oil_well: { cap: 10, upkeep: 600, poll: 12, res: "oil", baseOut: 3.0 },
+  iron_mine: { cap: 10, upkeep: 1600, poll: 12, res: "iron", baseOut: 3.0 },
+  bauxite_mine: { cap: 10, upkeep: 1600, poll: 12, res: "bauxite", baseOut: 3.0 },
+  lead_mine: { cap: 10, upkeep: 1500, poll: 12, res: "lead", baseOut: 3.0 },
+  uranium_mine: { cap: 5, upkeep: 5000, poll: 20, res: "uranium", baseOut: 3.0 },
+};
+
+const MFG_SPECS: Record<
+  string,
+  {
+    cap: number;
+    upkeep: number;
+    poll: number;
+    res: string;
+    baseOut: number;
+    proj: string;
+    projMult: number;
+    projScalesInputs: boolean;
+    inputs: Record<string, number>;
+  }
+> = {
+  oil_refinery: {
+    cap: 5,
+    upkeep: 4000,
+    poll: 32,
+    res: "gasoline",
+    baseOut: 6.0,
+    proj: "emergency_gasoline_reserve",
+    projMult: 2.0,
+    projScalesInputs: true,
+    inputs: { oil: 3.0 },
+  },
+  steel_mill: {
+    cap: 5,
+    upkeep: 4000,
+    poll: 40,
+    res: "steel",
+    baseOut: 9.0,
+    proj: "iron_works",
+    projMult: 1.36,
+    projScalesInputs: true,
+    inputs: { iron: 3.0, coal: 3.0 },
+  },
+  aluminum_refinery: {
+    cap: 5,
+    upkeep: 2500,
+    poll: 40,
+    res: "aluminum",
+    baseOut: 9.0,
+    proj: "bauxite_works",
+    projMult: 1.36,
+    projScalesInputs: true,
+    inputs: { bauxite: 3.0 },
+  },
+  munitions_factory: {
+    cap: 5,
+    upkeep: 3500,
+    poll: 32,
+    res: "munitions",
+    baseOut: 18.0,
+    proj: "arms_stockpile",
+    projMult: 1.2,
+    projScalesInputs: false,
+    inputs: { lead: 6.0 },
+  },
+};
+
+const COMMERCE_SPECS: Record<string, { upkeep: number; poll: number; comm: number }> = {
+  supermarket: { upkeep: 600, poll: 0, comm: 4 },
+  bank: { upkeep: 1800, poll: 0, comm: 6 },
+  shopping_mall: { upkeep: 5400, poll: 2, comm: 8 },
+  stadium: { upkeep: 12150, poll: 5, comm: 10 },
+  subway: { upkeep: 3250, poll: -45, comm: 8 },
+};
+
+const CIVIL_UPKEEP: Record<string, number> = {
+  police_station: 750,
+  hospital: 1000,
+  recycling_center: 2500,
+  farm: 300,
+};
+
+const POWER_UPKEEP: Record<string, number> = {
+  coal_power: 1200,
+  oil_power: 1800,
+  nuclear_power: 10500,
+  wind_power: 500,
+};
+
+interface EconProjectSpec {
+  key: string;
+  name: string;
+  money: number;
+  res: Record<string, number>;
+  prereqs: string[];
+  minCities: number;
+  maxCities?: number;
+  effect: string;
+  flatDailyGain?: number;
+  simulatable?: boolean;
+}
+
+const ECON_PROJECTS: EconProjectSpec[] = [
+  {
+    key: "activity_center",
+    name: "Activity Center",
+    money: 500_000,
+    res: { food: 1000 },
+    prereqs: [],
+    minCities: 1,
+    maxCities: 20,
+    effect: "+$1M–$2M daily login bonus (only functions with ≤ 20 cities).",
+    flatDailyGain: 2_000_000,
+  },
+  {
+    key: "international_trade_center",
+    name: "International Trade Center",
+    money: 50_000_000,
+    res: { aluminum: 10000 },
+    prereqs: [],
+    minCities: 1,
+    effect: "+1% commerce per city, max commerce 115%, max Banks 5 → 6.",
+    simulatable: true,
+  },
+  {
+    key: "telecommunications_satellite",
+    name: "Telecommunications Satellite",
+    money: 300_000_000,
+    res: { uranium: 10000, iron: 10000, oil: 10000, aluminum: 10000 },
+    prereqs: ["international_trade_center", "space_program"],
+    minCities: 1,
+    effect: "+2% commerce per city, max commerce 125%, max Malls 4 → 5.",
+    simulatable: true,
+  },
+  {
+    key: "specialized_police_training_program",
+    name: "Specialized Police Training Program",
+    money: 50_000_000,
+    res: { food: 250000, aluminum: 5000 },
+    prereqs: [],
+    minCities: 1,
+    effect: "+4% commerce in all cities; Police Stations reduce 3.5% crime.",
+    simulatable: true,
+  },
+  {
+    key: "center_for_civil_engineering",
+    name: "Center for Civil Engineering",
+    money: 3_000_000,
+    res: { oil: 1000, iron: 1000, bauxite: 1000 },
+    prereqs: [],
+    minCities: 1,
+    effect: "Reduces infrastructure cost by 5% in all cities.",
+  },
+  {
+    key: "arable_land_agency",
+    name: "Arable Land Agency",
+    money: 3_000_000,
+    res: { coal: 1500, lead: 1500 },
+    prereqs: [],
+    minCities: 1,
+    effect: "Reduces land cost by 5% in all cities.",
+  },
+  {
+    key: "advanced_engineering_corps",
+    name: "Advanced Engineering Corps",
+    money: 50_000_000,
+    res: { uranium: 1000, munitions: 10000, gasoline: 10000 },
+    prereqs: ["center_for_civil_engineering", "arable_land_agency"],
+    minCities: 1,
+    effect: "Reduces new land and infra cost by an additional 5%.",
+  },
+  {
+    key: "green_technologies",
+    name: "Green Technologies",
+    money: 50_000_000,
+    res: { food: 100000, aluminum: 10000, steel: 10000, iron: 10000 },
+    prereqs: ["space_program"],
+    minCities: 1,
+    effect: "-25% mfg poll, -50% farm poll, +25 Subway reduction (-70), -10% resource upkeep.",
+    simulatable: true,
+  },
+  {
+    key: "recycling_initiative",
+    name: "Recycling Initiative",
+    money: 10_000_000,
+    res: { food: 100000 },
+    prereqs: ["center_for_civil_engineering"],
+    minCities: 1,
+    effect: "Recycling Centers reduce 75 pollution (up from 70) and max 4 per city.",
+    simulatable: true,
+  },
+  {
+    key: "clinical_research_center",
+    name: "Clinical Research Center",
+    money: 10_000_000,
+    res: { food: 100000 },
+    prereqs: [],
+    minCities: 1,
+    effect: "Hospitals reduce 3.5% disease (up from 2.5%) and max 6 per city.",
+    simulatable: true,
+  },
+  {
+    key: "iron_works",
+    name: "Ironworks",
+    money: 10_000_000,
+    res: { aluminum: 500, steel: 500, gasoline: 500, munitions: 500, uranium: 500 },
+    prereqs: [],
+    minCities: 1,
+    effect: "+36% Steel Mill output (inputs scale).",
+    simulatable: true,
+  },
+  {
+    key: "bauxite_works",
+    name: "Bauxiteworks",
+    money: 10_000_000,
+    res: { aluminum: 500, steel: 500, gasoline: 500, munitions: 500, uranium: 500 },
+    prereqs: [],
+    minCities: 1,
+    effect: "+36% Aluminum Refinery output (inputs scale).",
+    simulatable: true,
+  },
+  {
+    key: "arms_stockpile",
+    name: "Arms Stockpile",
+    money: 10_000_000,
+    res: { aluminum: 500, steel: 500, gasoline: 500, munitions: 500, uranium: 500 },
+    prereqs: [],
+    minCities: 1,
+    effect: "+20% Munitions Factory output (Lead usage unchanged).",
+    simulatable: true,
+  },
+  {
+    key: "emergency_gasoline_reserve",
+    name: "Emergency Gasoline Reserve",
+    money: 10_000_000,
+    res: { aluminum: 500, steel: 500, gasoline: 500, munitions: 500, uranium: 500 },
+    prereqs: [],
+    minCities: 1,
+    effect: "+100% Oil Refinery output (Oil usage scales).",
+    simulatable: true,
+  },
+  {
+    key: "uranium_enrichment_program",
+    name: "Uranium Enrichment Program",
+    money: 25_000_000,
+    res: { uranium: 2500, aluminum: 500, steel: 500, gasoline: 500, munitions: 500, coal: 500 },
+    prereqs: [],
+    minCities: 1,
+    effect: "Doubles Uranium Mine output (6/day base).",
+    simulatable: true,
+  },
+  {
+    key: "mass_irrigation",
+    name: "Mass Irrigation",
+    money: 10_000_000,
+    res: { food: 50000, aluminum: 500, steel: 500, gasoline: 500, munitions: 500, uranium: 500 },
+    prereqs: [],
+    minCities: 1,
+    effect: "+25% Farm output (Land/400 instead of Land/500).",
+    simulatable: true,
+  },
+  {
+    key: "fallout_shelter",
+    name: "Fallout Shelter",
+    money: 25_000_000,
+    res: { food: 100000, lead: 10000, aluminum: 15000, steel: 10000 },
+    prereqs: ["research_and_development_center", "mass_irrigation"],
+    minCities: 1,
+    effect: "-10% nuke damage, -25% fallout length, -15% food lost to radiation.",
+    simulatable: true,
+  },
+  {
+    key: "government_support_agency",
+    name: "Government Support Agency",
+    money: 20_000_000,
+    res: { aluminum: 10000, food: 200000 },
+    prereqs: [],
+    minCities: 1,
+    effect: "+50% Domestic Policy bonus.",
+    simulatable: true,
+  },
+  {
+    key: "bureau_of_domestic_affairs",
+    name: "Bureau of Domestic Affairs",
+    money: 20_000_000,
+    res: { food: 500000, coal: 8000, oil: 8000, iron: 8000, bauxite: 8000, lead: 8000 },
+    prereqs: ["government_support_agency"],
+    minCities: 1,
+    effect: "Removes Domestic Policy timer; +25% Domestic Policy bonus.",
+    simulatable: true,
+  },
+];
+
+export interface CityEval {
+  powered: boolean;
+  commerce: number;
+  maxCommerce: number;
+  pollution: number;
+  disease: number;
+  crime: number;
+  population: number;
+  grossCash: number;
+  resNet: number;
+  upkeep: number;
+  foodCost: number;
+  netProfit: number;
+}
+
+export interface CityResult {
+  id: number;
+  name: string;
+  infrastructure: number;
+  land: number;
+  ageDays: number;
+  slots: number;
+  current: CityEval;
+  optimal: CityEval;
+  dailyGain: number;
+  currentBuild: BuildMap;
+  optimalBuild: BuildMap;
+  pnwJson: string;
+  changes: Array<{ key: string; label: string; from: number; to: number; delta: number }>;
+}
+
+export interface PlaybookGroup {
+  isBulk: boolean;
+  step: number;
+  infra: number;
+  slots: number;
+  json: string;
+  cities: CityResult[];
+  totalGain: number;
+  sampleBuild: BuildMap;
+  note?: string;
+}
+
+export interface OptimizationOutput {
+  nation: {
+    id: number;
+    name: string;
+    leader: string;
+    continent: string;
+    color: string;
+    numCities: number;
+    score: number;
+    domesticPolicy: string;
+    alliance: string;
+  };
+  params: {
+    mmr: string;
+    taxPct: number;
+    priceMode: "today" | "avg90";
+    joinConvenience: boolean;
+    radVal: number;
+    prices: Record<string, number>;
+  };
+  summary: {
+    currentDailyNet: number;
+    optimalDailyNet: number;
+    dailyGain: number;
+    monthlyGain: number;
+    citiesNeedingChanges: number;
+    unpoweredCities: number;
+    joinedNotes: string[];
+  };
+  slotProfitability: Array<{
+    key: string;
+    label: string;
+    category: string;
+    cap: number;
+    pollPerSlot: number;
+    netPerSlotFull: number;
+  }>;
+  playbook: PlaybookGroup[];
+  cities: CityResult[];
+  recommendations: Array<{
+    key: string;
+    name: string;
+    category: string;
+    cost: number;
+    dailyGain: number;
+    paybackDays: number | null;
+    eligible: boolean;
+    note: string;
+  }>;
+}
+
+export function parseMmr(mmrStr: string): [number, number, number, number] {
+  const digits = mmrStr.replace(/\D/g, "").split("").map(Number);
+  if (digits.length !== 4) return [1, 3, 5, 0];
+  return [
+    Math.min(5, digits[0]),
+    Math.min(5, digits[1]),
+    Math.min(5, digits[2]),
+    Math.min(3, digits[3]),
+  ];
+}
+
+export function buildPnwJsonString(infra: number, b: BuildMap): string {
+  const impTotal = ALL_BUILD_KEYS.reduce((s, k) => s + (b[k] || 0), 0);
+  return JSON.stringify({
+    infra_needed: Math.round(infra),
+    imp_total: impTotal,
+    imp_coalpower: b.coal_power || 0,
+    imp_oilpower: b.oil_power || 0,
+    imp_windpower: b.wind_power || 0,
+    imp_nuclearpower: b.nuclear_power || 0,
+    imp_coalmine: b.coal_mine || 0,
+    imp_oilwell: b.oil_well || 0,
+    imp_uramine: b.uranium_mine || 0,
+    imp_leadmine: b.lead_mine || 0,
+    imp_ironmine: b.iron_mine || 0,
+    imp_bauxitemine: b.bauxite_mine || 0,
+    imp_farm: b.farm || 0,
+    imp_gasrefinery: b.oil_refinery || 0,
+    imp_aluminumrefinery: b.aluminum_refinery || 0,
+    imp_munitionsfactory: b.munitions_factory || 0,
+    imp_steelmill: b.steel_mill || 0,
+    imp_policestation: b.police_station || 0,
+    imp_hospital: b.hospital || 0,
+    imp_recyclingcenter: b.recycling_center || 0,
+    imp_subway: b.subway || 0,
+    imp_supermarket: b.supermarket || 0,
+    imp_bank: b.bank || 0,
+    imp_mall: b.shopping_mall || 0,
+    imp_stadium: b.stadium || 0,
+    imp_barracks: b.barracks || 0,
+    imp_factory: b.factory || 0,
+    imp_hangars: b.hangar || 0,
+    imp_drydock: b.drydock || 0,
+  });
+}
+
+function isPowered(build: BuildMap, infra: number): boolean {
+  const cap =
+    (build.nuclear_power || 0) * 2000 +
+    (build.coal_power || 0) * 500 +
+    (build.oil_power || 0) * 500 +
+    (build.wind_power || 0) * 250;
+  return cap >= infra;
+}
+
+export function evaluateCity(
+  build: BuildMap,
+  infra: number,
+  land: number,
+  ageDays: number,
+  continent: string,
+  radPenalty: number,
+  projects: Record<string, boolean>,
+  domesticPolicy: string,
+  prices: Record<string, number>,
+  taxPct: number
+): CityEval {
+  const powered = isPowered(build, infra);
+  const basePop = infra * 100;
+
+  const hasItc = Boolean(projects.international_trade_center);
+  const hasTsat = Boolean(projects.telecommunications_satellite);
+  const hasCrc = Boolean(projects.clinical_research_center);
+  const hasSptp = Boolean(projects.specialized_police_training_program);
+  const hasRi = Boolean(projects.recycling_initiative);
+  const hasGt = Boolean(projects.green_technologies);
+  const hasGsa = Boolean(projects.government_support_agency);
+  const hasBda = Boolean(projects.bureau_of_domestic_affairs);
+  const hasMi = Boolean(projects.mass_irrigation);
+  const hasUep = Boolean(projects.uranium_enrichment_program);
+  const hasFs = Boolean(projects.fallout_shelter);
+
+  const maxComm = hasTsat ? 125 : hasItc ? 115 : 100;
+  const hospRed = hasCrc ? 3.5 : 2.5;
+  const polRed = hasSptp ? 3.5 : 2.5;
+  const recRed = hasRi ? 75 : 70;
+  const subRed = hasGt ? 70 : 45;
+
+  let comm = 0;
+  if (powered) {
+    comm =
+      (build.supermarket || 0) * 4 +
+      (build.bank || 0) * 6 +
+      (build.shopping_mall || 0) * 8 +
+      (build.stadium || 0) * 10 +
+      (build.subway || 0) * 8 +
+      (hasItc ? 1 : 0) +
+      (hasTsat ? 2 : 0) +
+      (hasSptp ? 4 : 0);
+    comm = Math.min(comm, maxComm);
+  }
+
+  let mfgPoll =
+    (build.oil_refinery || 0) * 32 +
+    (build.steel_mill || 0) * 40 +
+    (build.aluminum_refinery || 0) * 40 +
+    (build.munitions_factory || 0) * 32;
+  if (hasGt) mfgPoll *= 0.75;
+
+  const rawPoll =
+    (build.coal_power || 0) * 8 +
+    (build.oil_power || 0) * 6 +
+    (build.coal_mine || 0) * 12 +
+    (build.oil_well || 0) * 12 +
+    (build.uranium_mine || 0) * 20 +
+    (build.iron_mine || 0) * 12 +
+    (build.bauxite_mine || 0) * 12 +
+    (build.lead_mine || 0) * 12 +
+    (build.farm || 0) * (hasGt ? 1 : 2) +
+    (build.police_station || 0) * 1 +
+    (build.hospital || 0) * 4 +
+    (build.shopping_mall || 0) * 2 +
+    (build.stadium || 0) * 5;
+
+  const pollution = Math.max(
+    0,
+    rawPoll + mfgPoll - (build.recycling_center || 0) * recRed - (build.subway || 0) * subRed
+  );
+
+  const density = basePop / (land + 0.001);
+  const disease = Math.max(
+    0,
+    (density * density * 0.01 - 25) / 100 +
+      basePop / 100000 +
+      pollution * 0.05 -
+      (build.hospital || 0) * hospRed
+  );
+  const diseaseDeaths = (disease / 100) * basePop;
+
+  const crime = Math.max(
+    0,
+    ((103 - comm) ** 2 + basePop) / 111111 - (build.police_station || 0) * polRed
+  );
+  const crimeDeaths = crime > 0 ? Math.max((crime / 10) * basePop - 25, 0) : 0;
+
+  const ageBonus = 1 + Math.log(Math.max(1, ageDays)) / 15;
+  const population = Math.max(10, (basePop - diseaseDeaths - crimeDeaths) * ageBonus);
+
+  const avgInc = (comm / 50) * 0.725 + 0.725;
+  let grossCash = avgInc * population;
+  if (domesticPolicy === "OPEN_MARKETS") {
+    const polMult = 1 + (hasGsa ? 0.5 : 0) + (hasBda ? 0.25 : 0);
+    grossCash *= 1 + 0.01 * polMult;
+  }
+
+  let resNet = 0;
+  const allowedRaws = new Set(CONTINENT_RAW_MINES[continent] || []);
+  for (const [mk, spec] of Object.entries(RAW_SPECS)) {
+    const cnt = build[mk] || 0;
+    if (cnt <= 0 || !allowedRaws.has(mk)) continue;
+    const specBonus = spec.cap > 1 ? 1 + (0.5 * (cnt - 1)) / (spec.cap - 1) : 1;
+    const baseOut = mk === "uranium_mine" && hasUep ? spec.baseOut * 2 : spec.baseOut;
+    resNet += cnt * baseOut * specBonus * (prices[spec.res] || 0);
+  }
+
+  const farms = build.farm || 0;
+  if (farms > 0) {
+    const farmBonus = 1 + (0.5 * (farms - 1)) / 19;
+    const landDiv = hasMi ? 400 : 500;
+    const effRad = radPenalty * (hasFs ? 0.85 : 1);
+    const foodOut = farms * (land / landDiv) * 12 * farmBonus * Math.max(0, 1 - effRad);
+    resNet += foodOut * (prices.food || 74);
+  }
+
+  if (powered) {
+    for (const [mk, spec] of Object.entries(MFG_SPECS)) {
+      const cnt = build[mk] || 0;
+      if (cnt <= 0) continue;
+      const specBonus = 1 + (0.5 * (cnt - 1)) / 4;
+      const projMult = projects[spec.proj] ? spec.projMult : 1;
+      const inProjMult = spec.projScalesInputs ? projMult : 1;
+      const outVal = cnt * spec.baseOut * specBonus * projMult * (prices[spec.res] || 0);
+      let inVal = 0;
+      for (const [inRes, inBase] of Object.entries(spec.inputs)) {
+        inVal += cnt * inBase * specBonus * inProjMult * (prices[inRes] || 0);
+      }
+      resNet += outVal - inVal;
+    }
+  }
+
+  let resUpkeep = 0;
+  for (const [mk, spec] of Object.entries(RAW_SPECS)) resUpkeep += (build[mk] || 0) * spec.upkeep;
+  for (const [mk, spec] of Object.entries(MFG_SPECS)) resUpkeep += (build[mk] || 0) * spec.upkeep;
+  resUpkeep += (build.farm || 0) * CIVIL_UPKEEP.farm;
+  if (hasGt) resUpkeep *= 0.9;
+
+  let otherUpkeep = 0;
+  for (const [ck, spec] of Object.entries(COMMERCE_SPECS)) otherUpkeep += (build[ck] || 0) * spec.upkeep;
+  for (const cvk of ["police_station", "hospital", "recycling_center"]) {
+    otherUpkeep += (build[cvk] || 0) * CIVIL_UPKEEP[cvk];
+  }
+  for (const [pk, u] of Object.entries(POWER_UPKEEP)) otherUpkeep += (build[pk] || 0) * u;
+
+  const upkeep = resUpkeep + otherUpkeep;
+
+  let fuelCost = 0;
+  if (powered) {
+    let remInfra = infra;
+    const nukes = build.nuclear_power || 0;
+    if (nukes > 0) {
+      const cov = Math.min(remInfra, nukes * 2000);
+      fuelCost += Math.ceil(cov / 1000) * 3.0 * (prices.uranium || 4000);
+      remInfra -= cov;
+    }
+    const winds = build.wind_power || 0;
+    if (winds > 0 && remInfra > 0) remInfra = Math.max(0, remInfra - winds * 250);
+    const oils = build.oil_power || 0;
+    if (oils > 0 && remInfra > 0) {
+      const cov = Math.min(remInfra, oils * 500);
+      fuelCost += Math.ceil(cov / 100) * 1.2 * (prices.oil || 3600);
+      remInfra -= cov;
+    }
+    const coals = build.coal_power || 0;
+    if (coals > 0 && remInfra > 0) {
+      const cov = Math.min(remInfra, coals * 500);
+      fuelCost += Math.ceil(cov / 100) * 1.2 * (prices.coal || 3600);
+    }
+  }
+
+  const foodConsumed = (basePop * basePop) / 125_000_000 + (basePop * ageBonus - basePop) / 850;
+  const foodCost = foodConsumed * (prices.food || 74);
+
+  const taxMult = Math.max(0, 1 - taxPct / 100);
+  const netProfit = grossCash * taxMult + resNet * taxMult - upkeep - fuelCost - foodCost;
+
+  return {
+    powered,
+    commerce: comm,
+    maxCommerce: maxComm,
+    pollution: Math.round(pollution * 10) / 10,
+    disease: Math.round(disease * 100) / 100,
+    crime: Math.round(crime * 100) / 100,
+    population: Math.round(population),
+    grossCash: Math.round(grossCash),
+    resNet: Math.round(resNet),
+    upkeep: Math.round(upkeep + fuelCost),
+    foodCost: Math.round(foodCost),
+    netProfit: Math.round(netProfit),
+  };
+}
+
+function computeSlotProfitability(
+  continent: string,
+  land: number,
+  radPenalty: number,
+  projects: Record<string, boolean>,
+  prices: Record<string, number>
+) {
+  const hasGt = Boolean(projects.green_technologies);
+  const hasMi = Boolean(projects.mass_irrigation);
+  const hasUep = Boolean(projects.uranium_enrichment_program);
+  const hasFs = Boolean(projects.fallout_shelter);
+  const upkeepMult = hasGt ? 0.9 : 1;
+
+  const rows: Array<{
+    key: string;
+    label: string;
+    category: string;
+    cap: number;
+    pollPerSlot: number;
+    netPerSlotFull: number;
+  }> = [];
+
+  for (const mk of CONTINENT_RAW_MINES[continent] || []) {
+    const spec = RAW_SPECS[mk];
+    const baseOut = mk === "uranium_mine" && hasUep ? spec.baseOut * 2 : spec.baseOut;
+    const netPerSlot = baseOut * 1.5 * (prices[spec.res] || 0) - spec.upkeep * upkeepMult;
+    rows.push({
+      key: mk,
+      label: SHORT_LABELS[mk],
+      category: "RAW",
+      cap: spec.cap,
+      pollPerSlot: spec.poll,
+      netPerSlotFull: Math.round(netPerSlot),
+    });
+  }
+
+  const landDiv = hasMi ? 400 : 500;
+  const effRad = radPenalty * (hasFs ? 0.85 : 1);
+  const farmNet =
+    (land / landDiv) * 12 * 1.5 * Math.max(0, 1 - effRad) * (prices.food || 74) - 300 * upkeepMult;
+  rows.push({
+    key: "farm",
+    label: "Farm",
+    category: "FOOD",
+    cap: 20,
+    pollPerSlot: hasGt ? 1 : 2,
+    netPerSlotFull: Math.round(farmNet),
+  });
+
+  for (const [mk, spec] of Object.entries(MFG_SPECS)) {
+    const projMult = projects[spec.proj] ? spec.projMult : 1;
+    const inProjMult = spec.projScalesInputs ? projMult : 1;
+    const outVal = spec.baseOut * 1.5 * projMult * (prices[spec.res] || 0);
+    let inVal = 0;
+    for (const [inRes, inBase] of Object.entries(spec.inputs)) {
+      inVal += inBase * 1.5 * inProjMult * (prices[inRes] || 0);
+    }
+    const netPerSlot = outVal - inVal - spec.upkeep * upkeepMult;
+    rows.push({
+      key: mk,
+      label: SHORT_LABELS[mk],
+      category: "MFG",
+      cap: spec.cap,
+      pollPerSlot: Math.round(spec.poll * (hasGt ? 0.75 : 1) * 10) / 10,
+      netPerSlotFull: Math.round(netPerSlot),
+    });
+  }
+
+  rows.sort((a, b) => b.netPerSlotFull - a.netPerSlotFull);
+  return rows;
+}
+
+function optimalPowerForInfra(infra: number): Record<string, number> {
+  if (infra <= 0) return { nuclear_power: 0, wind_power: 0, coal_power: 0, oil_power: 0 };
+  if (infra <= 250) return { nuclear_power: 0, wind_power: 1, coal_power: 0, oil_power: 0 };
+  const fullNukes = Math.floor(infra / 2000);
+  const rem = infra - fullNukes * 2000;
+  if (rem === 0) return { nuclear_power: fullNukes, wind_power: 0, coal_power: 0, oil_power: 0 };
+  if (rem <= 250) return { nuclear_power: fullNukes, wind_power: 1, coal_power: 0, oil_power: 0 };
+  return { nuclear_power: fullNukes + 1, wind_power: 0, coal_power: 0, oil_power: 0 };
+}
+
+function optimizeCityBuild(
+  currentBuild: BuildMap,
+  infra: number,
+  land: number,
+  ageDays: number,
+  continent: string,
+  radPenalty: number,
+  projects: Record<string, boolean>,
+  domesticPolicy: string,
+  prices: Record<string, number>,
+  mmr: [number, number, number, number],
+  taxPct: number
+): BuildMap {
+  const totalSlots = Math.floor(infra / 50);
+  const hasItc = Boolean(projects.international_trade_center);
+  const hasTsat = Boolean(projects.telecommunications_satellite);
+  const hasCrc = Boolean(projects.clinical_research_center);
+  const hasRi = Boolean(projects.recycling_initiative);
+
+  const caps: Record<string, number> = {
+    supermarket: 4,
+    bank: hasItc ? 6 : 5,
+    shopping_mall: hasTsat ? 5 : 4,
+    stadium: 3,
+    subway: 1,
+    hospital: hasCrc ? 6 : 5,
+    police_station: 5,
+    recycling_center: hasRi ? 4 : 3,
+    farm: 20,
+    oil_refinery: 5,
+    steel_mill: 5,
+    aluminum_refinery: 5,
+    munitions_factory: 5,
+  };
+  for (const mk of CONTINENT_RAW_MINES[continent] || []) {
+    caps[mk] = RAW_SPECS[mk].cap;
+  }
+
+  const tunableKeys = Object.keys(caps);
+  const prodKeys = [
+    ...(CONTINENT_RAW_MINES[continent] || []),
+    "oil_refinery",
+    "steel_mill",
+    "aluminum_refinery",
+    "munitions_factory",
+    "farm",
+  ];
+
+  const pwr = optimalPowerForInfra(infra);
+  const locked = mmr[0] + mmr[1] + mmr[2] + mmr[3] + pwr.nuclear_power + pwr.wind_power;
+  const freeSlots = Math.max(0, totalSlots - locked);
+
+  const makeBase = (): BuildMap => {
+    const b: BuildMap = {};
+    for (const k of ALL_BUILD_KEYS) b[k] = 0;
+    b.barracks = mmr[0];
+    b.factory = mmr[1];
+    b.hangar = mmr[2];
+    b.drydock = mmr[3];
+    b.nuclear_power = pwr.nuclear_power;
+    b.wind_power = pwr.wind_power;
+    return b;
+  };
+
+  const score = (b: BuildMap) =>
+    evaluateCity(b, infra, land, ageDays, continent, radPenalty, projects, domesticPolicy, prices, taxPct)
+      .netProfit;
+
+  const slotRanks = computeSlotProfitability(continent, land, radPenalty, projects, prices);
+  const seed1 = makeBase();
+  let rem = freeSlots;
+  for (const [k, qty] of [
+    ["subway", 1],
+    ["stadium", 3],
+    ["shopping_mall", 5],
+    ["bank", 6],
+    ["supermarket", 1],
+    ["police_station", 1],
+    ["hospital", 4],
+    ["recycling_center", 4],
+  ] as const) {
+    const take = Math.min(rem, Math.min(qty, caps[k]));
+    seed1[k] = take;
+    rem -= take;
+  }
+  for (const r of slotRanks) {
+    if (rem <= 0 || r.netPerSlotFull <= 0) break;
+    const take = Math.min(rem, caps[r.key]);
+    seed1[r.key] = take;
+    rem -= take;
+  }
+
+  const seed2 = makeBase();
+  let rem2 = freeSlots;
+  for (const k of tunableKeys) {
+    const take = Math.min(rem2, Math.min(currentBuild[k] || 0, caps[k]));
+    seed2[k] = take;
+    rem2 -= take;
+  }
+
+  let bestBuild = seed1;
+  let bestVal = score(seed1);
+
+  for (const candidate of [seed1, seed2]) {
+    const b = { ...candidate };
+    let curVal = score(b);
+    let used = tunableKeys.reduce((s, k) => s + b[k], 0);
+
+    while (used < freeSlots) {
+      let bestK: string | null = null;
+      let bestV = curVal;
+      for (const k of tunableKeys) {
+        if (b[k] >= caps[k]) continue;
+        b[k] += 1;
+        const v = score(b);
+        b[k] -= 1;
+        if (v > bestV) {
+          bestV = v;
+          bestK = k;
+        }
+      }
+      if (!bestK) break;
+      b[bestK] += 1;
+      curVal = bestV;
+      used += 1;
+    }
+
+    for (let iter = 0; iter < 40; iter++) {
+      let improved = false;
+
+      // 1) Block swaps between production types
+      let bestBlock: [string, string, number] | null = null;
+      let bestBlockVal = curVal;
+      for (const src of prodKeys) {
+        if (b[src] <= 0) continue;
+        for (const dst of prodKeys) {
+          if (src === dst || b[dst] >= caps[dst]) continue;
+          const moveQty = Math.min(b[src], caps[dst] - b[dst]);
+          if (moveQty <= 1) continue;
+          b[src] -= moveQty;
+          b[dst] += moveQty;
+          const v = score(b);
+          b[src] += moveQty;
+          b[dst] -= moveQty;
+          if (v > bestBlockVal + 1) {
+            bestBlockVal = v;
+            bestBlock = [src, dst, moveQty];
+          }
+        }
+      }
+      if (bestBlock) {
+        const [src, dst, qty] = bestBlock;
+        b[src] -= qty;
+        b[dst] += qty;
+        curVal = bestBlockVal;
+        improved = true;
+        continue;
+      }
+
+      // 2) Single-slot swap
+      let bestSwap: [string, string | null] | null = null;
+      let bestSwapVal = curVal;
+      for (const src of tunableKeys) {
+        if (b[src] <= 0) continue;
+        b[src] -= 1;
+        const vRm = score(b);
+        if (vRm > bestSwapVal + 1) {
+          bestSwapVal = vRm;
+          bestSwap = [src, null];
+        }
+        for (const dst of tunableKeys) {
+          if (dst === src || b[dst] >= caps[dst]) continue;
+          b[dst] += 1;
+          const v = score(b);
+          b[dst] -= 1;
+          if (v > bestSwapVal + 1) {
+            bestSwapVal = v;
+            bestSwap = [src, dst];
+          }
+        }
+        b[src] += 1;
+      }
+      if (bestSwap) {
+        const [src, dst] = bestSwap;
+        b[src] -= 1;
+        if (dst) b[dst] += 1;
+        curVal = bestSwapVal;
+        improved = true;
+      }
+      if (!improved) break;
+    }
+
+    if (curVal > bestVal) {
+      bestVal = curVal;
+      bestBuild = b;
+    }
+  }
+
+  return bestBuild;
+}
+
+function diffBuilds(cur: BuildMap, opt: BuildMap) {
+  const changes: Array<{ key: string; label: string; from: number; to: number; delta: number }> = [];
+  for (const k of ALL_BUILD_KEYS) {
+    const d = (opt[k] || 0) - (cur[k] || 0);
+    if (d !== 0) {
+      changes.push({ key: k, label: SHORT_LABELS[k], from: cur[k] || 0, to: opt[k] || 0, delta: d });
+    }
+  }
+  return changes;
+}
+
+function nextCityCost(numCities: number, projects: Record<string, boolean>, domesticPolicy: string): number {
+  const x = numCities;
+  let cost = 50000 * (x - 1) ** 3 + 150000 * x + 75000;
+  if (domesticPolicy === "MANIFEST_DESTINY") {
+    const polMult =
+      1 +
+      (projects.government_support_agency ? 0.5 : 0) +
+      (projects.bureau_of_domestic_affairs ? 0.25 : 0);
+    cost *= 1 - 0.05 * polMult;
+  }
+  return Math.round(cost);
+}
+
+export function runClientOptimization(
+  bundle: FetchedPnWBundle,
+  opts: {
+    mmrStr: string;
+    taxPct: number;
+    priceMode: "today" | "avg90";
+    joinConvenience: boolean;
+  }
+): OptimizationOutput {
+  const n: RawNation = bundle.nation;
+  const mmr = parseMmr(opts.mmrStr);
+  const prices = opts.priceMode === "avg90" ? bundle.avg90Prices : bundle.todayPrices;
+  const continent = (n.continent || "eu").toLowerCase();
+  const domesticPolicy = (n.domestic_policy || "").toUpperCase();
+
+  const projects: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(n)) {
+    if (typeof v === "boolean") projects[k] = v;
+  }
+
+  const radKey = CONTINENT_RAD_KEY[continent] || "global";
+  const contRad = Number(bundle.radiation[radKey] || 0);
+  const globRad = Number(bundle.radiation.global || 0);
+  const radVal = Math.round((contRad + globRad) * 10) / 10;
+  const radPenalty = Math.min(1, radVal / 1000);
+
+  const nowMs = Date.now();
+
+  // Step 1: Individually optimize every city
+  const cities: CityResult[] = (n.cities || []).map((c: RawCity) => {
+    const infra = Number(c.infrastructure || 0);
+    const land = Number(c.land || 0);
+    const dtMs = Date.parse((c.date || "2025-01-01").slice(0, 10));
+    const ageDays = Number.isNaN(dtMs) ? 365 : Math.max(1, Math.floor((nowMs - dtMs) / 86400000));
+
+    const curBuild: BuildMap = {};
+    for (const k of ALL_BUILD_KEYS) curBuild[k] = Number((c as any)[k] || 0);
+
+    const curEval = evaluateCity(
+      curBuild,
+      infra,
+      land,
+      ageDays,
+      continent,
+      radPenalty,
+      projects,
+      domesticPolicy,
+      prices,
+      opts.taxPct
+    );
+    const optBuild = optimizeCityBuild(
+      curBuild,
+      infra,
+      land,
+      ageDays,
+      continent,
+      radPenalty,
+      projects,
+      domesticPolicy,
+      prices,
+      mmr,
+      opts.taxPct
+    );
+    const optEval = evaluateCity(
+      optBuild,
+      infra,
+      land,
+      ageDays,
+      continent,
+      radPenalty,
+      projects,
+      domesticPolicy,
+      prices,
+      opts.taxPct
+    );
+
+    return {
+      id: Number(c.id),
+      name: c.name,
+      infrastructure: infra,
+      land,
+      ageDays,
+      slots: Math.floor(infra / 50),
+      current: curEval,
+      optimal: optEval,
+      dailyGain: optEval.netProfit - curEval.netProfit,
+      currentBuild: curBuild,
+      optimalBuild: optBuild,
+      pnwJson: buildPnwJsonString(infra, optBuild),
+      changes: diffBuilds(curBuild, optBuild),
+    };
+  });
+
+  // Step 2: Optional "Join builds for convenience" (<= $10,000/day total loss per infra tier)
+  const joinedNotes: string[] = [];
+  if (opts.joinConvenience) {
+    const byInfra = new Map<number, CityResult[]>();
+    for (const c of cities) {
+      const k = Math.round(c.infrastructure);
+      const list = byInfra.get(k) || [];
+      list.push(c);
+      byInfra.set(k, list);
+    }
+
+    for (const [infra, tierCities] of byInfra.entries()) {
+      const uniqueJsons = new Map<string, BuildMap>();
+      for (const c of tierCities) uniqueJsons.set(c.pnwJson, c.optimalBuild);
+      if (uniqueJsons.size <= 1) continue;
+
+      const individualTotal = tierCities.reduce((s, c) => s + c.optimal.netProfit, 0);
+      let bestUnifiedBuild: BuildMap | null = null;
+      let bestUnifiedTotal = -Infinity;
+
+      for (const candidateBuild of uniqueJsons.values()) {
+        let total = 0;
+        for (const c of tierCities) {
+          total += evaluateCity(
+            candidateBuild,
+            c.infrastructure,
+            c.land,
+            c.ageDays,
+            continent,
+            radPenalty,
+            projects,
+            domesticPolicy,
+            prices,
+            opts.taxPct
+          ).netProfit;
+        }
+        if (total > bestUnifiedTotal) {
+          bestUnifiedTotal = total;
+          bestUnifiedBuild = candidateBuild;
+        }
+      }
+
+      const loss = individualTotal - bestUnifiedTotal;
+      if (bestUnifiedBuild && loss <= 10_000) {
+        const unifiedJson = buildPnwJsonString(infra, bestUnifiedBuild);
+        for (const c of tierCities) {
+          c.optimalBuild = { ...bestUnifiedBuild };
+          c.optimal = evaluateCity(
+            c.optimalBuild,
+            c.infrastructure,
+            c.land,
+            c.ageDays,
+            continent,
+            radPenalty,
+            projects,
+            domesticPolicy,
+            prices,
+            opts.taxPct
+          );
+          c.dailyGain = c.optimal.netProfit - c.current.netProfit;
+          c.pnwJson = unifiedJson;
+          c.changes = diffBuilds(c.currentBuild, c.optimalBuild);
+        }
+        joinedNotes.push(
+          `Unified ${tierCities.length} cities at ${infra.toLocaleString()} infra into 1 bulk build (convenience tradeoff: -$${Math.round(loss).toLocaleString()}/day).`
+        );
+      }
+    }
+  }
+
+  // Step 3: Build strict Bulk Import Playbook
+  // Rule: At most ONE bulk import per infra size, strictly increasing infra order.
+  // Any secondary build at the same infra size OR any 1-city build becomes a SINGLE import at the bottom.
+  const byInfraGroups = new Map<number, Map<string, CityResult[]>>();
+  for (const c of cities) {
+    const infra = Math.round(c.infrastructure);
+    if (!byInfraGroups.has(infra)) byInfraGroups.set(infra, new Map());
+    const m = byInfraGroups.get(infra)!;
+    const arr = m.get(c.pnwJson) || [];
+    arr.push(c);
+    m.set(c.pnwJson, arr);
+  }
+
+  const bulkSteps: PlaybookGroup[] = [];
+  const singleSteps: PlaybookGroup[] = [];
+
+  const sortedInfras = Array.from(byInfraGroups.keys()).sort((a, b) => a - b);
+  for (const infra of sortedInfras) {
+    const buildsAtInfra = Array.from(byInfraGroups.get(infra)!.entries()).sort(
+      (a, b) => b[1].length - a[1].length
+    );
+    let bulkUsedForThisInfra = false;
+
+    for (const [json, grpCities] of buildsAtInfra) {
+      const totalGain = grpCities.reduce((s, c) => s + c.dailyGain, 0);
+      if (!bulkUsedForThisInfra && grpCities.length >= 2) {
+        bulkUsedForThisInfra = true;
+        bulkSteps.push({
+          isBulk: true,
+          step: bulkSteps.length + 1,
+          infra,
+          slots: grpCities[0].slots,
+          json,
+          cities: grpCities,
+          totalGain,
+          sampleBuild: grpCities[0].optimalBuild,
+        });
+      } else {
+        // Cannot bulk-import a second set of cities of the same infra size; list as individual imports
+        for (const c of grpCities) {
+          singleSteps.push({
+            isBulk: false,
+            step: 0,
+            infra,
+            slots: c.slots,
+            json,
+            cities: [c],
+            totalGain: c.dailyGain,
+            sampleBuild: c.optimalBuild,
+            note:
+              grpCities.length >= 2
+                ? `Same infra (${infra.toLocaleString()}) as Bulk #${bulkSteps.length} — import individually`
+                : undefined,
+          });
+        }
+      }
+    }
+  }
+
+  const playbook = [...bulkSteps, ...singleSteps];
+
+  // Step 4: Slot profitability & Project ROI
+  const avgLand = cities.reduce((s, c) => s + c.land, 0) / Math.max(1, cities.length);
+  const slotProfitability = computeSlotProfitability(continent, avgLand, radPenalty, projects, prices);
+
+  const numCities = Number(n.num_cities || cities.length);
+  const currentTotalNet = cities.reduce((s, c) => s + c.current.netProfit, 0);
+  const optimalTotalNet = cities.reduce((s, c) => s + c.optimal.netProfit, 0);
+  const avgCityNet = currentTotalNet / Math.max(1, numCities);
+
+  const recs: OptimizationOutput["recommendations"] = [];
+  const ncCost = nextCityCost(numCities, projects, domesticPolicy);
+  recs.push({
+    key: "next_city",
+    name: `Buy City #${numCities + 1}`,
+    category: "EXPANSION",
+    cost: ncCost,
+    dailyGain: Math.round(avgCityNet),
+    paybackDays: avgCityNet > 0 ? Math.round((ncCost / avgCityNet) * 10) / 10 : null,
+    eligible: true,
+    note: `Based on your avg city net profit ($${Math.round(avgCityNet).toLocaleString()}/day).`,
+  });
+
+  for (const p of ECON_PROJECTS) {
+    if (projects[p.key]) continue;
+    if (p.maxCities !== undefined && numCities > p.maxCities) continue;
+    const eligible = p.prereqs.every((pr) => projects[pr]) && numCities >= p.minCities;
+    let cost = p.money;
+    for (const [r, qty] of Object.entries(p.res)) cost += qty * (prices[r] || 0);
+
+    let dailyGain = 0;
+    if (p.flatDailyGain) {
+      dailyGain = p.flatDailyGain;
+    } else if (p.simulatable) {
+      const simProj = { ...projects, [p.key]: true };
+      let simTotal = 0;
+      for (const c of cities) {
+        simTotal += evaluateCity(
+          c.currentBuild,
+          c.infrastructure,
+          c.land,
+          c.ageDays,
+          continent,
+          radPenalty,
+          simProj,
+          domesticPolicy,
+          prices,
+          opts.taxPct
+        ).netProfit;
+      }
+      dailyGain = Math.max(0, simTotal - currentTotalNet);
+    }
+
+    recs.push({
+      key: p.key,
+      name: p.name,
+      category: "PROJECT",
+      cost: Math.round(cost),
+      dailyGain: Math.round(dailyGain),
+      paybackDays: dailyGain > 0 ? Math.round((cost / dailyGain) * 10) / 10 : null,
+      eligible,
+      note: p.effect,
+    });
+  }
+
+  recs.sort((a, b) => {
+    if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+    return (a.paybackDays ?? 999999) - (b.paybackDays ?? 999999);
+  });
+
+  return {
+    nation: {
+      id: Number(n.id),
+      name: n.nation_name,
+      leader: n.leader_name,
+      continent: continent.toUpperCase(),
+      color: n.color,
+      numCities,
+      score: Number(n.score || 0),
+      domesticPolicy,
+      alliance: n.alliance?.name || "None",
+    },
+    params: {
+      mmr: `${mmr[0]}${mmr[1]}${mmr[2]}${mmr[3]}`,
+      taxPct: opts.taxPct,
+      priceMode: opts.priceMode,
+      joinConvenience: opts.joinConvenience,
+      radVal,
+      prices,
+    },
+    summary: {
+      currentDailyNet: currentTotalNet,
+      optimalDailyNet: optimalTotalNet,
+      dailyGain: optimalTotalNet - currentTotalNet,
+      monthlyGain: (optimalTotalNet - currentTotalNet) * 30,
+      citiesNeedingChanges: cities.filter((c) => c.dailyGain > 5000).length,
+      unpoweredCities: cities.filter((c) => !c.current.powered).length,
+      joinedNotes,
+    },
+    slotProfitability,
+    playbook,
+    cities,
+    recommendations: recs,
+  };
+}
+
+export function fmtMoney(val: number): string {
+  const abs = Math.abs(val);
+  const sign = val < 0 ? "-" : "";
+  if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(0)}`;
+}

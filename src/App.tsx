@@ -1,0 +1,803 @@
+import { Fragment, useEffect, useMemo, useState } from "react";
+import {
+  fmtMoney,
+  runClientOptimization,
+  type BuildMap,
+  type OptimizationOutput,
+} from "./optimizer";
+import { fetchPnWBundle, type FetchedPnWBundle } from "./pnwApi";
+
+const STORAGE_KEY_API = "pnw_city_opt_api_key";
+const STORAGE_KEY_NATION = "pnw_city_opt_nation_id";
+const STORAGE_KEY_MMR = "pnw_city_opt_mmr";
+
+const MMR_PRESETS = [
+  { code: "0250", label: "0250 - Standard" },
+  { code: "1351", label: "1351 - Ready" },
+  { code: "5553", label: "5553 - War" },
+];
+
+const BUILD_GROUPS: Array<{ title: string; keys: Array<[string, string]> }> = [
+  {
+    title: "Power",
+    keys: [
+      ["nuclear_power", "Nuclear"],
+      ["wind_power", "Wind"],
+      ["oil_power", "Oil Pwr"],
+      ["coal_power", "Coal Pwr"],
+    ],
+  },
+  {
+    title: "Military (MMR)",
+    keys: [
+      ["barracks", "Barracks"],
+      ["factory", "Factory"],
+      ["hangar", "Hangar"],
+      ["drydock", "Drydock"],
+    ],
+  },
+  {
+    title: "Commerce",
+    keys: [
+      ["supermarket", "Market"],
+      ["bank", "Bank"],
+      ["shopping_mall", "Mall"],
+      ["stadium", "Stadium"],
+      ["subway", "Subway"],
+    ],
+  },
+  {
+    title: "Civil",
+    keys: [
+      ["police_station", "Police"],
+      ["hospital", "Hospital"],
+      ["recycling_center", "Recycle"],
+    ],
+  },
+  {
+    title: "Production",
+    keys: [
+      ["coal_mine", "Coal"],
+      ["oil_well", "Oil"],
+      ["uranium_mine", "Uranium"],
+      ["iron_mine", "Iron"],
+      ["bauxite_mine", "Bauxite"],
+      ["lead_mine", "Lead"],
+      ["farm", "Farm"],
+      ["oil_refinery", "Gas Ref"],
+      ["steel_mill", "Steel"],
+      ["aluminum_refinery", "Alu"],
+      ["munitions_factory", "Munitions"],
+    ],
+  },
+];
+
+function formatShortBuild(b: BuildMap): string {
+  const parts: string[] = [];
+  const prodLabels: Array<[string, string]> = [
+    ["coal_mine", "Coal"],
+    ["oil_well", "Oil"],
+    ["uranium_mine", "Uran"],
+    ["iron_mine", "Iron"],
+    ["bauxite_mine", "Baux"],
+    ["lead_mine", "Lead"],
+    ["farm", "Farm"],
+    ["oil_refinery", "Gas"],
+    ["steel_mill", "Steel"],
+    ["aluminum_refinery", "Alu"],
+    ["munitions_factory", "Mun"],
+  ];
+  for (const [k, lbl] of prodLabels) {
+    if ((b[k] || 0) > 0) parts.push(`${b[k]} ${lbl}`);
+  }
+  const comm = `${b.supermarket || 0}${b.bank || 0}${b.shopping_mall || 0}${b.stadium || 0}${
+    b.subway ? "+Sub" : ""
+  }`;
+  const civil = `${b.police_station || 0}P/${b.hospital || 0}H/${b.recycling_center || 0}R`;
+  return `Comm ${comm} · Civil ${civil} · ${parts.join(", ")}`;
+}
+
+export default function App() {
+  const [apiKey, setApiKey] = useState<string>(() => localStorage.getItem(STORAGE_KEY_API) || "");
+  const [nationIdInput, setNationIdInput] = useState<string>(
+    () => localStorage.getItem(STORAGE_KEY_NATION) || ""
+  );
+  const [mmrInput, setMmrInput] = useState<string>(
+    () => localStorage.getItem(STORAGE_KEY_MMR) || "0250"
+  );
+  const [taxInput, setTaxInput] = useState<string>("0");
+  const [priceMode, setPriceMode] = useState<"today" | "avg90">("today");
+  const [joinConvenience, setJoinConvenience] = useState<boolean>(true);
+
+  const [bundle, setBundle] = useState<FetchedPnWBundle | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [expandedCityId, setExpandedCityId] = useState<number | null>(null);
+  const [copiedId, setCopiedId] = useState<string | number | null>(null);
+
+  const handleFetch = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const key = apiKey.trim();
+    if (!key) {
+      setError("Enter your Politics & War API key (found on your in-game Account page).");
+      return;
+    }
+    localStorage.setItem(STORAGE_KEY_API, key);
+    const cleanMmr = mmrInput.replace(/\D/g, "").padEnd(4, "0").slice(0, 4);
+    setMmrInput(cleanMmr);
+    localStorage.setItem(STORAGE_KEY_MMR, cleanMmr);
+
+    setLoading(true);
+    setError(null);
+    try {
+      const nid = nationIdInput.trim() ? parseInt(nationIdInput.trim(), 10) : undefined;
+      if (nationIdInput.trim()) {
+        localStorage.setItem(STORAGE_KEY_NATION, nationIdInput.trim());
+      } else {
+        localStorage.removeItem(STORAGE_KEY_NATION);
+      }
+      const fetched = await fetchPnWBundle(key, nid && !Number.isNaN(nid) ? nid : undefined);
+      setBundle(fetched);
+      if (!nationIdInput.trim()) {
+        const detected = String(fetched.nation.id);
+        setNationIdInput(detected);
+        localStorage.setItem(STORAGE_KEY_NATION, detected);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to fetch data from PnW API.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Auto-load on startup if API key is already saved in browser localStorage
+  useEffect(() => {
+    if (apiKey.trim()) {
+      handleFetch();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-run optimization instantaneously whenever MMR, Tax, Price Basis, or Convenience Join changes!
+  const data: OptimizationOutput | null = useMemo(() => {
+    if (!bundle) return null;
+    return runClientOptimization(bundle, {
+      mmrStr: mmrInput,
+      taxPct: Math.max(0, Math.min(100, parseFloat(taxInput) || 0)),
+      priceMode,
+      joinConvenience,
+    });
+  }, [bundle, mmrInput, taxInput, priceMode, joinConvenience]);
+
+  const copyText = (key: string | number, text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedId(key);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const clearSavedKey = () => {
+    localStorage.removeItem(STORAGE_KEY_API);
+    setApiKey("");
+    setBundle(null);
+  };
+
+  return (
+    <div className="min-h-screen px-2 py-3 sm:px-4">
+      <div className="mx-auto max-w-[1160px] space-y-3">
+        {/* Classic Masthead */}
+        <header className="old-panel">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#1e2d3d] px-3 py-2 text-[#f5f3ea] border-b-2 border-[#0e1720]">
+            <div>
+              <div className="font-serif-title text-xl font-bold tracking-wide">
+                ORBIS CITY BUILD &amp; PROJECT OPTIMIZER
+              </div>
+              <div className="font-mono-data text-[11px] text-[#c8d4e0]">
+                POLITICS &amp; WAR // 100% CLIENT-SIDE ECONOMIC LEDGER &amp; BULK IMPORT PLAYBOOK
+              </div>
+            </div>
+            <div className="text-right font-mono-data text-[11px] text-[#d6e0ea]">
+              <div>
+                ORBIS DATE:{" "}
+                <strong className="text-white">
+                  {bundle?.gameDate ? bundle.gameDate.slice(0, 10) : "---"}
+                </strong>
+              </div>
+              <div>
+                PRICES:{" "}
+                <strong className="text-[#ffe28a]">
+                  {priceMode === "avg90"
+                    ? `${bundle?.priceDaysCount ?? 90}-DAY AVG`
+                    : `TODAY (${bundle?.latestPriceDate || "---"})`}
+                </strong>
+              </div>
+            </div>
+          </div>
+
+          {/* Controls Form */}
+          <form onSubmit={handleFetch} className="space-y-2.5 bg-[#efece0] p-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="flex flex-col gap-1 text-[10px] font-bold uppercase text-[#33322c]">
+                Nation ID (blank = yours)
+                <input
+                  type="text"
+                  value={nationIdInput}
+                  onChange={(e) => setNationIdInput(e.target.value)}
+                  placeholder="Auto-detect"
+                  className="old-input w-28 font-mono-data"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[10px] font-bold uppercase text-[#33322c]">
+                P&amp;W API Key (remembered in browser)
+                <input
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => {
+                    setApiKey(e.target.value);
+                    localStorage.setItem(STORAGE_KEY_API, e.target.value.trim());
+                  }}
+                  placeholder="Paste API key from Account page..."
+                  className="old-input w-64 font-mono-data"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[10px] font-bold uppercase text-[#33322c]">
+                Alliance MMR (B-F-H-D)
+                <input
+                  type="text"
+                  maxLength={4}
+                  value={mmrInput}
+                  onChange={(e) => {
+                    setMmrInput(e.target.value);
+                    if (e.target.value.replace(/\D/g, "").length === 4) {
+                      localStorage.setItem(STORAGE_KEY_MMR, e.target.value.replace(/\D/g, ""));
+                    }
+                  }}
+                  className="old-input w-24 font-mono-data"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[10px] font-bold uppercase text-[#33322c]">
+                Tax %
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={taxInput}
+                  onChange={(e) => setTaxInput(e.target.value)}
+                  className="old-input w-16 font-mono-data"
+                />
+              </label>
+              <button type="submit" disabled={loading} className="old-btn old-btn-active">
+                {loading ? "FETCHING..." : bundle ? "REFRESH FROM P&W" : "LOAD & OPTIMIZE"}
+              </button>
+              {apiKey && (
+                <button type="button" onClick={clearSavedKey} className="old-btn">
+                  CLEAR KEY
+                </button>
+              )}
+            </div>
+
+            {/* Instant Switches Bar: Price Basis + Join Convenience + MMR Presets */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#c7c3b2] pt-2">
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono-data text-[10px] font-bold uppercase text-[#33322c]">
+                    RESOURCE PRICES:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPriceMode("today")}
+                    className={`old-btn ${priceMode === "today" ? "old-btn-active" : ""}`}
+                  >
+                    TODAY&apos;S PRICES
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPriceMode("avg90")}
+                    className={`old-btn ${priceMode === "avg90" ? "old-btn-active" : ""}`}
+                  >
+                    90-DAY AVERAGE
+                  </button>
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-1.5 font-mono-data text-[11px] font-bold text-[#1e2d3d]">
+                  <input
+                    type="checkbox"
+                    checked={joinConvenience}
+                    onChange={(e) => setJoinConvenience(e.target.checked)}
+                  />
+                  Join builds for convenience (merge same-infra diffs &le; $10K/day)
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="font-mono-data text-[10px] font-bold text-[#525046]">MMR:</span>
+                {MMR_PRESETS.map((p) => (
+                  <button
+                    key={p.code}
+                    type="button"
+                    onClick={() => {
+                      setMmrInput(p.code);
+                      localStorage.setItem(STORAGE_KEY_MMR, p.code);
+                    }}
+                    className={`old-btn ${mmrInput === p.code ? "old-btn-active" : ""}`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </form>
+        </header>
+
+        {error && (
+          <div className="border-2 border-[#990000] bg-[#fceaea] px-3 py-2 font-mono-data text-xs font-bold text-[#7a0000]">
+            ERROR: {error}
+          </div>
+        )}
+
+        {!data && !loading && (
+          <div className="old-panel p-6 text-center space-y-2">
+            <div className="font-serif-title text-base font-bold text-[#1e2d3d]">
+              Enter your Politics &amp; War API key above to analyze your cities.
+            </div>
+            <p className="font-mono-data text-[11px] text-[#525046]">
+              Your key stays strictly in your browser&apos;s localStorage and only talks directly to{" "}
+              <strong>api.politicsandwar.com</strong>. Leave Nation ID blank to auto-detect your own nation.
+            </p>
+          </div>
+        )}
+
+        {data && (
+          <>
+            {/* Summary Ledger */}
+            <div className="old-panel">
+              <div className="old-panel-header-olive flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  ECONOMIC AUDIT — {data.nation.name.toUpperCase()} ({data.nation.numCities} CITIES ·{" "}
+                  {data.nation.continent} · {data.nation.domesticPolicy || "NO POLICY"})
+                </span>
+                <span className="font-mono-data text-[10px] font-normal">
+                  LOCKED MMR: {data.params.mmr} · COMBINED RAD: {data.params.radVal} · PRICES:{" "}
+                  {data.params.priceMode === "avg90" ? "90D AVG" : "TODAY"}
+                </span>
+              </div>
+              <div className="p-2 overflow-x-auto space-y-2">
+                <table className="old-table">
+                  <thead>
+                    <tr>
+                      <th>Current Daily Net</th>
+                      <th>Optimal Daily Net (MMR {data.params.mmr})</th>
+                      <th>Daily Gain Available</th>
+                      <th>30-Day Gain</th>
+                      <th>Cities w/ Upgrades (&gt;$5K/d)</th>
+                      <th>Unpowered Cities</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr className="text-center font-mono-data font-bold">
+                      <td>{fmtMoney(data.summary.currentDailyNet)}/day</td>
+                      <td className="text-[#135e28] text-sm">
+                        {fmtMoney(data.summary.optimalDailyNet)}/day
+                      </td>
+                      <td
+                        className={
+                          data.summary.dailyGain > 0
+                            ? "bg-[#e7f5ea] text-[#135e28] text-sm"
+                            : "text-[#525046]"
+                        }
+                      >
+                        {data.summary.dailyGain >= 0 ? "+" : ""}
+                        {fmtMoney(data.summary.dailyGain)}/day
+                      </td>
+                      <td className="text-[#135e28]">
+                        {data.summary.monthlyGain >= 0 ? "+" : ""}
+                        {fmtMoney(data.summary.monthlyGain)}/mo
+                      </td>
+                      <td>
+                        {data.summary.citiesNeedingChanges} / {data.cities.length}
+                      </td>
+                      <td
+                        className={
+                          data.summary.unpoweredCities > 0
+                            ? "bg-[#fceaea] text-[#990000]"
+                            : "text-[#135e28]"
+                        }
+                      >
+                        {data.summary.unpoweredCities}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                {data.summary.joinedNotes.length > 0 && (
+                  <div className="border border-[#9c9888] bg-[#f9f6ea] px-2.5 py-1.5 font-mono-data text-[10px] text-[#3b3a33]">
+                    <strong>CONVENIENCE JOIN APPLIED:</strong>{" "}
+                    {data.summary.joinedNotes.join(" · ")}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Bulk Import Playbook (Strictly Increasing Infra Sizes; Max 1 Bulk per Infra Size) */}
+            <div className="old-panel">
+              <div className="old-panel-header flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  BULK IMPORT PLAYBOOK (
+                  {data.playbook.filter((g) => g.isBulk).length} BULK STEP
+                  {data.playbook.filter((g) => g.isBulk).length === 1 ? "" : "S"} ·{" "}
+                  {data.playbook.filter((g) => !g.isBulk).length} SINGLE-CITY IMPORT
+                  {data.playbook.filter((g) => !g.isBulk).length === 1 ? "" : "S"})
+                </span>
+                <span className="font-mono-data text-[10px] font-normal text-[#ffe28a]">
+                  APPLY BULK STEPS TOP &rarr; BOTTOM (SMALLEST INFRA TO LARGEST), THEN SINGLES INDIVIDUALLY
+                </span>
+              </div>
+              <div className="p-2 overflow-x-auto">
+                <table className="old-table">
+                  <thead>
+                    <tr>
+                      <th className="text-left">Order</th>
+                      <th className="text-right">Infra / Slots</th>
+                      <th className="text-right">Cities</th>
+                      <th className="text-left">Build Summary &amp; Cities</th>
+                      <th className="text-right">Group Gain</th>
+                      <th className="text-left">P&amp;W Import JSON</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.playbook.map((g, idx) => {
+                      const key = `pb-${idx}`;
+                      const names = g.cities.map((c) => c.name);
+                      const preview =
+                        names.length <= 4
+                          ? names.join(", ")
+                          : `${names.slice(0, 4).join(", ")} +${names.length - 4} more`;
+                      return (
+                        <tr key={key} className={!g.isBulk ? "!bg-[#f9f6ea]" : ""}>
+                          <td className="font-mono-data font-bold whitespace-nowrap">
+                            {g.isBulk ? (
+                              <span className="bg-[#1e2d3d] px-1.5 py-0.5 text-[10px] text-white">
+                                BULK #{g.step}
+                              </span>
+                            ) : (
+                              <span className="bg-[#7c786a] px-1.5 py-0.5 text-[10px] text-white">
+                                SINGLE
+                              </span>
+                            )}
+                          </td>
+                          <td className="text-right font-mono-data whitespace-nowrap font-bold">
+                            {g.infra.toLocaleString()} ({g.slots}s)
+                          </td>
+                          <td className="text-right font-mono-data font-bold">
+                            {g.cities.length}
+                          </td>
+                          <td className="max-w-md">
+                            <div className="font-mono-data text-[10px] font-bold text-[#1a1a18]">
+                              {formatShortBuild(g.sampleBuild)}
+                            </div>
+                            <div className="text-[10px] text-[#525046]" title={names.join(", ")}>
+                              {preview}
+                              {g.note ? ` — ${g.note}` : ""}
+                            </div>
+                          </td>
+                          <td
+                            className={`text-right font-mono-data font-bold whitespace-nowrap ${
+                              g.totalGain > 0 ? "text-[#135e28]" : "text-[#525046]"
+                            }`}
+                          >
+                            {g.totalGain >= 0 ? "+" : ""}
+                            {fmtMoney(g.totalGain)}/d
+                          </td>
+                          <td className="min-w-[260px]">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                readOnly
+                                value={g.json}
+                                onClick={(ev) => (ev.target as HTMLInputElement).select()}
+                                className="old-input w-full font-mono-data text-[10px]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => copyText(key, g.json)}
+                                className="old-btn whitespace-nowrap"
+                              >
+                                {copiedId === key ? "COPIED ✓" : "COPY"}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Slot Profitability + Project ROI */}
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+              <div className="old-panel lg:col-span-5">
+                <div className="old-panel-header">
+                  SLOT PROFITABILITY ({data.nation.continent} ·{" "}
+                  {data.params.priceMode === "avg90" ? "90D AVG" : "TODAY"})
+                </div>
+                <div className="p-2 overflow-x-auto">
+                  <table className="old-table">
+                    <thead>
+                      <tr>
+                        <th className="text-left">Building</th>
+                        <th className="text-center">Type</th>
+                        <th className="text-right">Max</th>
+                        <th className="text-right">Poll</th>
+                        <th className="text-right">Net $/Slot (Full)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.slotProfitability.map((r) => (
+                        <tr key={r.key}>
+                          <td className="font-bold">{r.label}</td>
+                          <td className="text-center font-mono-data text-[10px]">{r.category}</td>
+                          <td className="text-right font-mono-data">{r.cap}</td>
+                          <td className="text-right font-mono-data text-[#525046]">
+                            +{r.pollPerSlot}
+                          </td>
+                          <td
+                            className={`text-right font-mono-data font-bold ${
+                              r.netPerSlotFull >= 0 ? "text-[#135e28]" : "text-[#990000]"
+                            }`}
+                          >
+                            {fmtMoney(r.netPerSlotFull)}/d
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="old-panel lg:col-span-7">
+                <div className="old-panel-header">
+                  PROJECT &amp; EXPANSION ROI ADVISOR (UNOWNED PROJECTS VS. NEXT CITY)
+                </div>
+                <div className="p-2 overflow-x-auto max-h-80 overflow-y-auto">
+                  <table className="old-table">
+                    <thead>
+                      <tr>
+                        <th className="text-left">Option</th>
+                        <th className="text-right">Cost</th>
+                        <th className="text-right">Daily Gain</th>
+                        <th className="text-right">Payback</th>
+                        <th className="text-left">Notes</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.recommendations.slice(0, 12).map((r) => (
+                        <tr key={r.key} className={!r.eligible ? "opacity-60" : ""}>
+                          <td className="font-bold">
+                            {r.category === "EXPANSION" && (
+                              <span className="mr-1 bg-[#1e2d3d] px-1 py-0.5 font-mono-data text-[9px] text-white">
+                                CITY
+                              </span>
+                            )}
+                            {r.name}
+                            {!r.eligible && (
+                              <span className="ml-1 font-mono-data text-[9px] text-[#990000]">
+                                [LOCKED]
+                              </span>
+                            )}
+                          </td>
+                          <td className="text-right font-mono-data">{fmtMoney(r.cost)}</td>
+                          <td className="text-right font-mono-data text-[#135e28] font-bold">
+                            {r.dailyGain > 0 ? `+${fmtMoney(r.dailyGain)}/d` : "—"}
+                          </td>
+                          <td className="text-right font-mono-data font-bold">
+                            {r.paybackDays !== null ? `${r.paybackDays}d` : "—"}
+                          </td>
+                          <td className="text-[10px] text-[#3b3a33]">{r.note}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            {/* City-by-City Full Ledger */}
+            <div className="old-panel">
+              <div className="old-panel-header flex flex-wrap items-center justify-between gap-2">
+                <span>CITY-BY-CITY LEDGER ({data.cities.length} CITIES)</span>
+                <span className="font-mono-data text-[10px] font-normal text-[#d6e0ea]">
+                  CLICK ANY ROW TO INSPECT FULL BLUEPRINT
+                </span>
+              </div>
+              <div className="p-2 overflow-x-auto">
+                <table className="old-table">
+                  <thead>
+                    <tr>
+                      <th className="text-left">City</th>
+                      <th className="text-right">Infra / Land</th>
+                      <th className="text-right">Comm</th>
+                      <th className="text-right">Poll</th>
+                      <th className="text-right">Current Net</th>
+                      <th className="text-right">Optimal Net</th>
+                      <th className="text-right">Daily Gain</th>
+                      <th className="text-left">Recommended Changes</th>
+                      <th className="text-center">JSON</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.cities.map((c) => {
+                      const isOpen = expandedCityId === c.id;
+                      return (
+                        <Fragment key={c.id}>
+                          <tr
+                            onClick={() => setExpandedCityId(isOpen ? null : c.id)}
+                            className="cursor-pointer"
+                          >
+                            <td className="font-bold text-[#003388] underline">
+                              {isOpen ? "▼ " : "▶ "}
+                              {c.name}
+                            </td>
+                            <td className="text-right font-mono-data">
+                              {c.infrastructure.toLocaleString()} / {c.land.toLocaleString()}
+                            </td>
+                            <td className="text-right font-mono-data">
+                              {c.current.commerce}% &rarr; <strong>{c.optimal.commerce}%</strong>
+                            </td>
+                            <td className="text-right font-mono-data">
+                              {c.current.pollution} &rarr; {c.optimal.pollution}
+                            </td>
+                            <td className="text-right font-mono-data">
+                              {fmtMoney(c.current.netProfit)}
+                            </td>
+                            <td className="text-right font-mono-data font-bold text-[#135e28]">
+                              {fmtMoney(c.optimal.netProfit)}
+                            </td>
+                            <td
+                              className={`text-right font-mono-data font-bold ${
+                                c.dailyGain > 5000
+                                  ? "text-[#135e28]"
+                                  : c.dailyGain < 0
+                                  ? "text-[#990000]"
+                                  : "text-[#525046]"
+                              }`}
+                            >
+                              {c.dailyGain >= 0 ? "+" : ""}
+                              {fmtMoney(c.dailyGain)}/d
+                            </td>
+                            <td className="font-mono-data text-[10px]">
+                              {c.changes.length === 0 ? (
+                                <span className="font-bold text-[#135e28]">OPTIMAL ✓</span>
+                              ) : (
+                                c.changes.map((ch, idx) => (
+                                  <span
+                                    key={ch.key}
+                                    className={
+                                      ch.delta > 0 ? "text-[#135e28] font-bold" : "text-[#990000]"
+                                    }
+                                  >
+                                    {idx > 0 ? ", " : ""}
+                                    {ch.delta > 0 ? `+${ch.delta}` : ch.delta} {ch.label}
+                                  </span>
+                                ))
+                              )}
+                            </td>
+                            <td className="text-center">
+                              <button
+                                type="button"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  copyText(c.id, c.pnwJson);
+                                }}
+                                className="old-btn"
+                              >
+                                {copiedId === c.id ? "COPIED ✓" : "COPY"}
+                              </button>
+                            </td>
+                          </tr>
+                          {isOpen && (
+                            <tr className="!bg-[#fbfaf5]">
+                              <td colSpan={9} className="p-3">
+                                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[#c7c3b2] pb-2 font-mono-data text-[11px]">
+                                  <span>
+                                    <strong>{c.name}</strong> ({c.slots} slots) · Cash:{" "}
+                                    <strong>{fmtMoney(c.optimal.grossCash)}</strong> · Res Net:{" "}
+                                    <strong>{fmtMoney(c.optimal.resNet)}</strong> · Upkeep+Fuel:{" "}
+                                    <strong>{fmtMoney(c.optimal.upkeep)}</strong> · Disease:{" "}
+                                    <strong>{c.optimal.disease}%</strong>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      copyText(c.id, c.pnwJson);
+                                    }}
+                                    className="old-btn"
+                                  >
+                                    {copiedId === c.id ? "COPIED ✓" : "COPY P&W JSON"}
+                                  </button>
+                                </div>
+                                <input
+                                  type="text"
+                                  readOnly
+                                  value={c.pnwJson}
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    (ev.target as HTMLInputElement).select();
+                                  }}
+                                  className="old-input mb-2.5 w-full font-mono-data text-[10px]"
+                                />
+                                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                                  {BUILD_GROUPS.map((g) => {
+                                    const active = g.keys.filter(
+                                      ([k]) =>
+                                        (c.optimalBuild[k] || 0) > 0 || (c.currentBuild[k] || 0) > 0
+                                    );
+                                    return (
+                                      <div
+                                        key={g.title}
+                                        className="border border-[#c7c3b2] bg-[#f5f3ea] p-2"
+                                      >
+                                        <div className="mb-1 border-b border-[#c7c3b2] pb-0.5 text-[10px] font-bold uppercase text-[#1e2d3d]">
+                                          {g.title}
+                                        </div>
+                                        {active.length === 0 ? (
+                                          <div className="font-mono-data text-[10px] text-[#8a8675]">
+                                            None
+                                          </div>
+                                        ) : (
+                                          <div className="space-y-0.5 font-mono-data text-[11px]">
+                                            {active.map(([k, lbl]) => {
+                                              const cur = c.currentBuild[k] || 0;
+                                              const opt = c.optimalBuild[k] || 0;
+                                              return (
+                                                <div key={k} className="flex justify-between">
+                                                  <span>{lbl}</span>
+                                                  <span>
+                                                    {cur === opt ? (
+                                                      <strong>{opt}</strong>
+                                                    ) : (
+                                                      <>
+                                                        <span className="text-[#8a8675]">
+                                                          {cur}&rarr;
+                                                        </span>
+                                                        <strong
+                                                          className={
+                                                            opt > cur
+                                                              ? "text-[#135e28]"
+                                                              : "text-[#990000]"
+                                                          }
+                                                        >
+                                                          {opt}
+                                                        </strong>
+                                                      </>
+                                                    )}
+                                                  </span>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
+
+        <footer className="border-t border-[#9c9888] pt-2 pb-4 text-center font-mono-data text-[10px] text-[#5c5a4f]">
+          ORBIS CITY OPTIMIZER · 100% CLIENT-SIDE STATIC WEB APP · READY FOR GITHUB PAGES
+        </footer>
+      </div>
+    </div>
+  );
+}
