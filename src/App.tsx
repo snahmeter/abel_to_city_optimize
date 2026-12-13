@@ -189,6 +189,17 @@ export default function App() {
     );
   };
 
+  const copyAndOpenBulkImport = (key: string | number, text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedId(key);
+    setTimeout(() => setCopiedId(null), 2000);
+    window.open(
+      "https://politicsandwar.com/city/improvements/bulk-import/",
+      "_blank",
+      "noopener,noreferrer"
+    );
+  };
+
   const clearSavedKey = () => {
     localStorage.removeItem(STORAGE_KEY_API);
     setApiKey("");
@@ -546,20 +557,26 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    !g.isBulk && g.cities.length === 1
+                                    g.isBulk
+                                      ? copyAndOpenBulkImport(key, g.json)
+                                      : g.cities.length === 1
                                       ? copyAndOpenCityImport(key, g.json, g.cities[0].id)
                                       : copyText(key, g.json)
                                   }
                                   className="old-btn whitespace-nowrap"
                                   title={
-                                    !g.isBulk && g.cities.length === 1
+                                    g.isBulk
+                                      ? "Copy JSON & open Politics & War Bulk Import page"
+                                      : g.cities.length === 1
                                       ? "Copy JSON & open this city's Import page on Politics & War"
                                       : "Copy JSON to clipboard"
                                   }
                                 >
                                   {copiedId === key
                                     ? "COPIED ✓"
-                                    : !g.isBulk && g.cities.length === 1
+                                    : g.isBulk
+                                    ? "COPY & BULK ↗"
+                                    : g.cities.length === 1
                                     ? "COPY & OPEN ↗"
                                     : "COPY"}
                                 </button>
