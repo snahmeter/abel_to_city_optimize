@@ -252,7 +252,17 @@ export default function App() {
                 />
               </label>
               <label className="flex flex-col gap-1 text-[10px] font-bold uppercase text-[#33322c]">
-                P&amp;W API Key (remembered in browser)
+                <span>
+                  P&amp;W API Key (saved in browser) ·{" "}
+                  <a
+                    href="https://politicsandwar.com/account/#7"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="normal-case"
+                  >
+                    Get key ↗
+                  </a>
+                </span>
                 <input
                   type="password"
                   value={apiKey}
@@ -260,7 +270,7 @@ export default function App() {
                     setApiKey(e.target.value);
                     localStorage.setItem(STORAGE_KEY_API, e.target.value.trim());
                   }}
-                  placeholder="Paste API key from Account page..."
+                  placeholder="Paste blank read-only API key..."
                   className="old-input w-64 font-mono-data"
                 />
               </label>
@@ -375,6 +385,18 @@ export default function App() {
               Enter your Politics &amp; War API key above to analyze your cities.
             </div>
             <p className="font-mono-data text-[11px] text-[#525046]">
+              Get an API key at{" "}
+              <a
+                href="https://politicsandwar.com/account/#7"
+                target="_blank"
+                rel="noreferrer"
+                className="font-bold"
+              >
+                politicsandwar.com/account/#7 ↗
+              </a>{" "}
+              — you can create a <strong>new blank key with no extra privileges</strong> (this tool only reads public nation, city, and market data).
+            </p>
+            <p className="font-mono-data text-[10px] text-[#6e6b5e]">
               Your key stays strictly in your browser&apos;s localStorage and only talks directly to{" "}
               <strong>api.politicsandwar.com</strong>. Leave Nation ID blank to auto-detect your own nation.
             </p>
