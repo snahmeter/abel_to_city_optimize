@@ -178,6 +178,17 @@ export default function App() {
     setTimeout(() => setCopiedId(null), 2000);
   };
 
+  const copyAndOpenCityImport = (key: string | number, text: string, cityId: number) => {
+    navigator.clipboard.writeText(text);
+    setCopiedId(key);
+    setTimeout(() => setCopiedId(null), 2000);
+    window.open(
+      `https://politicsandwar.com/city/improvements/import/id=${cityId}`,
+      "_blank",
+      "noopener,noreferrer"
+    );
+  };
+
   const clearSavedKey = () => {
     localStorage.removeItem(STORAGE_KEY_API);
     setApiKey("");
@@ -534,10 +545,23 @@ export default function App() {
                                 />
                                 <button
                                   type="button"
-                                  onClick={() => copyText(key, g.json)}
+                                  onClick={() =>
+                                    !g.isBulk && g.cities.length === 1
+                                      ? copyAndOpenCityImport(key, g.json, g.cities[0].id)
+                                      : copyText(key, g.json)
+                                  }
                                   className="old-btn whitespace-nowrap"
+                                  title={
+                                    !g.isBulk && g.cities.length === 1
+                                      ? "Copy JSON & open this city's Import page on Politics & War"
+                                      : "Copy JSON to clipboard"
+                                  }
                                 >
-                                  {copiedId === key ? "COPIED ✓" : "COPY"}
+                                  {copiedId === key
+                                    ? "COPIED ✓"
+                                    : !g.isBulk && g.cities.length === 1
+                                    ? "COPY & OPEN ↗"
+                                    : "COPY"}
                                 </button>
                               </div>
                             )}
@@ -729,11 +753,12 @@ export default function App() {
                                 type="button"
                                 onClick={(ev) => {
                                   ev.stopPropagation();
-                                  copyText(c.id, c.pnwJson);
+                                  copyAndOpenCityImport(c.id, c.pnwJson, c.id);
                                 }}
-                                className="old-btn"
+                                className="old-btn whitespace-nowrap"
+                                title="Copy JSON to clipboard & open this city's Import page on Politics & War"
                               >
-                                {copiedId === c.id ? "COPIED ✓" : "COPY"}
+                                {copiedId === c.id ? "COPIED ✓" : "COPY & OPEN ↗"}
                               </button>
                             </td>
                           </tr>
