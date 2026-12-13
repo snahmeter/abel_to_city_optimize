@@ -14,6 +14,7 @@ const STORAGE_KEY_MMR = "pnw_city_opt_mmr";
 const MMR_PRESETS = [
   { code: "0250", label: "0250 - Standard" },
   { code: "1351", label: "1351 - Ready" },
+  { code: "5251", label: "5251 - WallGuard" },
   { code: "5553", label: "5553 - War" },
 ];
 
@@ -108,6 +109,7 @@ export default function App() {
   const [taxInput, setTaxInput] = useState<string>("0");
   const [priceMode, setPriceMode] = useState<"today" | "avg90">("today");
   const [joinConvenience, setJoinConvenience] = useState<boolean>(true);
+  const [skipLowInfra, setSkipLowInfra] = useState<boolean>(true);
 
   const [bundle, setBundle] = useState<FetchedPnWBundle | null>(null);
   const [loading, setLoading] = useState(false);
@@ -166,8 +168,9 @@ export default function App() {
       taxPct: Math.max(0, Math.min(100, parseFloat(taxInput) || 0)),
       priceMode,
       joinConvenience,
+      skipLowInfra,
     });
-  }, [bundle, mmrInput, taxInput, priceMode, joinConvenience]);
+  }, [bundle, mmrInput, taxInput, priceMode, joinConvenience, skipLowInfra]);
 
   const copyText = (key: string | number, text: string) => {
     navigator.clipboard.writeText(text);
@@ -305,7 +308,16 @@ export default function App() {
                     checked={joinConvenience}
                     onChange={(e) => setJoinConvenience(e.target.checked)}
                   />
-                  Join builds for convenience (merge same-infra diffs &le; $10K/day)
+                  Join builds for convenience (&le; $10K/d)
+                </label>
+
+                <label className="flex cursor-pointer items-center gap-1.5 font-mono-data text-[11px] font-bold text-[#6e1414]">
+                  <input
+                    type="checkbox"
+                    checked={skipLowInfra}
+                    onChange={(e) => setSkipLowInfra(e.target.checked)}
+                  />
+                  Do not rebuild low infra cities
                 </label>
               </div>
 
@@ -417,15 +429,15 @@ export default function App() {
               </div>
             </div>
 
-            {/* Bulk Import Playbook (Strictly Increasing Infra Sizes; Max 1 Bulk per Infra Size) */}
+            {/* Bulk Import Playbook (Strictly Increasing Infra Sizes; Max 1 Bulk per Infra Size; Skipped Last) */}
             <div className="old-panel">
               <div className="old-panel-header flex flex-wrap items-center justify-between gap-2">
                 <span>
                   BULK IMPORT PLAYBOOK (
                   {data.playbook.filter((g) => g.isBulk).length} BULK STEP
                   {data.playbook.filter((g) => g.isBulk).length === 1 ? "" : "S"} ·{" "}
-                  {data.playbook.filter((g) => !g.isBulk).length} SINGLE-CITY IMPORT
-                  {data.playbook.filter((g) => !g.isBulk).length === 1 ? "" : "S"})
+                  {data.playbook.filter((g) => !g.isBulk && !g.isSkipped).length} SINGLE ·{" "}
+                  {data.playbook.filter((g) => g.isSkipped).length} SKIPPED LOW-INFRA)
                 </span>
                 <span className="font-mono-data text-[10px] font-normal text-[#ffe28a]">
                   APPLY BULK STEPS TOP &rarr; BOTTOM (SMALLEST INFRA TO LARGEST), THEN SINGLES INDIVIDUALLY
@@ -452,11 +464,24 @@ export default function App() {
                           ? names.join(", ")
                           : `${names.slice(0, 4).join(", ")} +${names.length - 4} more`;
                       return (
-                        <tr key={key} className={!g.isBulk ? "!bg-[#f9f6ea]" : ""}>
+                        <tr
+                          key={key}
+                          className={
+                            g.isSkipped
+                              ? "!bg-[#fdf2f2]"
+                              : !g.isBulk
+                              ? "!bg-[#f9f6ea]"
+                              : ""
+                          }
+                        >
                           <td className="font-mono-data font-bold whitespace-nowrap">
                             {g.isBulk ? (
                               <span className="bg-[#1e2d3d] px-1.5 py-0.5 text-[10px] text-white">
                                 BULK #{g.step}
+                              </span>
+                            ) : g.isSkipped ? (
+                              <span className="bg-[#990000] px-1.5 py-0.5 text-[10px] text-white">
+                                SKIPPED
                               </span>
                             ) : (
                               <span className="bg-[#7c786a] px-1.5 py-0.5 text-[10px] text-white">
@@ -478,32 +503,44 @@ export default function App() {
                               {preview}
                               {g.note ? ` — ${g.note}` : ""}
                             </div>
+                            {g.bulkOverwriteWarning && (
+                              <div className="mt-1 border border-[#990000] bg-[#fceaea] px-1.5 py-0.5 font-mono-data text-[10px] font-bold text-[#990000]">
+                                ⚠ {g.bulkOverwriteWarning}
+                              </div>
+                            )}
                           </td>
                           <td
                             className={`text-right font-mono-data font-bold whitespace-nowrap ${
                               g.totalGain > 0 ? "text-[#135e28]" : "text-[#525046]"
                             }`}
                           >
-                            {g.totalGain >= 0 ? "+" : ""}
-                            {fmtMoney(g.totalGain)}/d
+                            {g.isSkipped
+                              ? "$0/d"
+                              : `${g.totalGain >= 0 ? "+" : ""}${fmtMoney(g.totalGain)}/d`}
                           </td>
                           <td className="min-w-[260px]">
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                readOnly
-                                value={g.json}
-                                onClick={(ev) => (ev.target as HTMLInputElement).select()}
-                                className="old-input w-full font-mono-data text-[10px]"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => copyText(key, g.json)}
-                                className="old-btn whitespace-nowrap"
-                              >
-                                {copiedId === key ? "COPIED ✓" : "COPY"}
-                              </button>
-                            </div>
+                            {g.isSkipped ? (
+                              <span className="font-mono-data text-[10px] text-[#7a0000]">
+                                Do not rebuild — keep existing buildings
+                              </span>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  readOnly
+                                  value={g.json}
+                                  onClick={(ev) => (ev.target as HTMLInputElement).select()}
+                                  className="old-input w-full font-mono-data text-[10px]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => copyText(key, g.json)}
+                                  className="old-btn whitespace-nowrap"
+                                >
+                                  {copiedId === key ? "COPIED ✓" : "COPY"}
+                                </button>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -587,7 +624,9 @@ export default function App() {
                           </td>
                           <td className="text-right font-mono-data">{fmtMoney(r.cost)}</td>
                           <td className="text-right font-mono-data text-[#135e28] font-bold">
-                            {r.dailyGain > 0 ? `+${fmtMoney(r.dailyGain)}/d` : "—"}
+                            {r.dailyGain > 0
+                              ? `${r.isPotentialGain ? "~" : "+"}${fmtMoney(r.dailyGain)}/d`
+                              : "—"}
                           </td>
                           <td className="text-right font-mono-data font-bold">
                             {r.paybackDays !== null ? `${r.paybackDays}d` : "—"}
@@ -665,7 +704,11 @@ export default function App() {
                               {fmtMoney(c.dailyGain)}/d
                             </td>
                             <td className="font-mono-data text-[10px]">
-                              {c.changes.length === 0 ? (
+                              {c.skippedLowInfra ? (
+                                <span className="font-bold text-[#990000]">
+                                  SKIPPED ({c.currentImpTotal} bldgs &gt; {c.slots} slots)
+                                </span>
+                              ) : c.changes.length === 0 ? (
                                 <span className="font-bold text-[#135e28]">OPTIMAL ✓</span>
                               ) : (
                                 c.changes.map((ch, idx) => (

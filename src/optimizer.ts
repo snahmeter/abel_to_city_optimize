@@ -402,6 +402,8 @@ export interface CityResult {
   land: number;
   ageDays: number;
   slots: number;
+  currentImpTotal: number;
+  skippedLowInfra: boolean;
   current: CityEval;
   optimal: CityEval;
   dailyGain: number;
@@ -413,6 +415,7 @@ export interface CityResult {
 
 export interface PlaybookGroup {
   isBulk: boolean;
+  isSkipped?: boolean;
   step: number;
   infra: number;
   slots: number;
@@ -421,6 +424,7 @@ export interface PlaybookGroup {
   totalGain: number;
   sampleBuild: BuildMap;
   note?: string;
+  bulkOverwriteWarning?: string;
 }
 
 export interface OptimizationOutput {
@@ -440,6 +444,7 @@ export interface OptimizationOutput {
     taxPct: number;
     priceMode: "today" | "avg90";
     joinConvenience: boolean;
+    skipLowInfra: boolean;
     radVal: number;
     prices: Record<string, number>;
   };
@@ -450,6 +455,7 @@ export interface OptimizationOutput {
     monthlyGain: number;
     citiesNeedingChanges: number;
     unpoweredCities: number;
+    skippedLowInfraCities: number;
     joinedNotes: string[];
   };
   slotProfitability: Array<{
@@ -468,6 +474,7 @@ export interface OptimizationOutput {
     category: string;
     cost: number;
     dailyGain: number;
+    isPotentialGain?: boolean;
     paybackDays: number | null;
     eligible: boolean;
     note: string;
@@ -1039,6 +1046,7 @@ export function runClientOptimization(
     taxPct: number;
     priceMode: "today" | "avg90";
     joinConvenience: boolean;
+    skipLowInfra: boolean;
   }
 ): OptimizationOutput {
   const n: RawNation = bundle.nation;
@@ -1060,15 +1068,21 @@ export function runClientOptimization(
 
   const nowMs = Date.now();
 
-  // Step 1: Individually optimize every city
+  // Step 1: Individually optimize every city (skipping damaged/low-infra cities if requested)
   const cities: CityResult[] = (n.cities || []).map((c: RawCity) => {
     const infra = Number(c.infrastructure || 0);
     const land = Number(c.land || 0);
+    const slots = Math.floor(infra / 50);
     const dtMs = Date.parse((c.date || "2025-01-01").slice(0, 10));
     const ageDays = Number.isNaN(dtMs) ? 365 : Math.max(1, Math.floor((nowMs - dtMs) / 86400000));
 
     const curBuild: BuildMap = {};
-    for (const k of ALL_BUILD_KEYS) curBuild[k] = Number((c as any)[k] || 0);
+    let currentImpTotal = 0;
+    for (const k of ALL_BUILD_KEYS) {
+      const v = Number((c as any)[k] || 0);
+      curBuild[k] = v;
+      currentImpTotal += v;
+    }
 
     const curEval = evaluateCity(
       curBuild,
@@ -1082,6 +1096,31 @@ export function runClientOptimization(
       prices,
       opts.taxPct
     );
+
+    const pwr = optimalPowerForInfra(infra);
+    const minNeededSlots = mmr[0] + mmr[1] + mmr[2] + mmr[3] + pwr.nuclear_power + pwr.wind_power;
+    const isLowInfraDamaged = currentImpTotal > slots || slots < minNeededSlots;
+
+    if (opts.skipLowInfra && isLowInfraDamaged) {
+      return {
+        id: Number(c.id),
+        name: c.name,
+        infrastructure: infra,
+        land,
+        ageDays,
+        slots,
+        currentImpTotal,
+        skippedLowInfra: true,
+        current: curEval,
+        optimal: curEval,
+        dailyGain: 0,
+        currentBuild: curBuild,
+        optimalBuild: { ...curBuild },
+        pnwJson: buildPnwJsonString(infra, curBuild),
+        changes: [],
+      };
+    }
+
     const optBuild = optimizeCityBuild(
       curBuild,
       infra,
@@ -1114,7 +1153,9 @@ export function runClientOptimization(
       infrastructure: infra,
       land,
       ageDays,
-      slots: Math.floor(infra / 50),
+      slots,
+      currentImpTotal,
+      skippedLowInfra: false,
       current: curEval,
       optimal: optEval,
       dailyGain: optEval.netProfit - curEval.netProfit,
@@ -1130,6 +1171,7 @@ export function runClientOptimization(
   if (opts.joinConvenience) {
     const byInfra = new Map<number, CityResult[]>();
     for (const c of cities) {
+      if (c.skippedLowInfra) continue;
       const k = Math.round(c.infrastructure);
       const list = byInfra.get(k) || [];
       list.push(c);
@@ -1197,9 +1239,15 @@ export function runClientOptimization(
 
   // Step 3: Build strict Bulk Import Playbook
   // Rule: At most ONE bulk import per infra size, strictly increasing infra order.
-  // Any secondary build at the same infra size OR any 1-city build becomes a SINGLE import at the bottom.
+  // Any secondary build at the same infra size OR any 1-city build becomes a SINGLE import.
+  // Skipped low-infra cities go LAST, with a warning if their infra >= any bulk step's infra!
   const byInfraGroups = new Map<number, Map<string, CityResult[]>>();
+  const skippedCities: CityResult[] = [];
   for (const c of cities) {
+    if (c.skippedLowInfra) {
+      skippedCities.push(c);
+      continue;
+    }
     const infra = Math.round(c.infrastructure);
     if (!byInfraGroups.has(infra)) byInfraGroups.set(infra, new Map());
     const m = byInfraGroups.get(infra)!;
@@ -1233,7 +1281,6 @@ export function runClientOptimization(
           sampleBuild: grpCities[0].optimalBuild,
         });
       } else {
-        // Cannot bulk-import a second set of cities of the same infra size; list as individual imports
         for (const c of grpCities) {
           singleSteps.push({
             isBulk: false,
@@ -1254,9 +1301,33 @@ export function runClientOptimization(
     }
   }
 
-  const playbook = [...bulkSteps, ...singleSteps];
+  // Skipped low-infra cities placed LAST, checking whether any bulk step would overwrite them
+  const skippedSteps: PlaybookGroup[] = skippedCities
+    .sort((a, b) => a.infrastructure - b.infrastructure)
+    .map((c) => {
+      const matchingBulks = bulkSteps.filter((bs) => Math.round(c.infrastructure) >= bs.infra);
+      const warn =
+        matchingBulks.length > 0
+          ? `WARNING: Infra (${Math.round(c.infrastructure).toLocaleString()}) >= Bulk #${matchingBulks[0].step} (${matchingBulks[0].infra.toLocaleString()}) — bulk import WILL overwrite this city!`
+          : undefined;
+      return {
+        isBulk: false,
+        isSkipped: true,
+        step: 0,
+        infra: Math.round(c.infrastructure),
+        slots: c.slots,
+        json: c.pnwJson,
+        cities: [c],
+        totalGain: 0,
+        sampleBuild: c.currentBuild,
+        note: `Excluded: ${c.currentImpTotal} buildings exceed ${c.slots} slots (low infra / damaged)`,
+        bulkOverwriteWarning: warn,
+      };
+    });
 
-  // Step 4: Slot profitability & Project ROI
+  const playbook = [...bulkSteps, ...singleSteps, ...skippedSteps];
+
+  // Step 4: Slot profitability & Fast Project ROI (O(1) closed-form potential for unbuilt resource projects)
   const avgLand = cities.reduce((s, c) => s + c.land, 0) / Math.max(1, cities.length);
   const slotProfitability = computeSlotProfitability(continent, avgLand, radPenalty, projects, prices);
 
@@ -1264,6 +1335,7 @@ export function runClientOptimization(
   const currentTotalNet = cities.reduce((s, c) => s + c.current.netProfit, 0);
   const optimalTotalNet = cities.reduce((s, c) => s + c.optimal.netProfit, 0);
   const avgCityNet = currentTotalNet / Math.max(1, numCities);
+  const taxMult = Math.max(0, 1 - opts.taxPct / 100);
 
   const recs: OptimizationOutput["recommendations"] = [];
   const ncCost = nextCityCost(numCities, projects, domesticPolicy);
@@ -1278,6 +1350,43 @@ export function runClientOptimization(
     note: `Based on your avg city net profit ($${Math.round(avgCityNet).toLocaleString()}/day).`,
   });
 
+  // Closed-form potential daily gain per city if a nation doesn't currently run that resource building
+  const potentialResourceGain = (projKey: string): { gain: number; label: string } => {
+    const allowedRaws = new Set(CONTINENT_RAW_MINES[continent] || []);
+    if (projKey === "iron_works") {
+      // 5 Steel Mills @ 1.5x spec: +36% output & inputs
+      const deltaOut = 5 * 9 * 1.5 * 0.36 * (prices.steel || 0);
+      const deltaIn = 5 * 3 * 1.5 * 0.36 * ((prices.iron || 0) + (prices.coal || 0));
+      return { gain: Math.max(0, (deltaOut - deltaIn) * numCities * taxMult), label: "if 5 Steel Mills/city" };
+    }
+    if (projKey === "bauxite_works") {
+      const deltaOut = 5 * 9 * 1.5 * 0.36 * (prices.aluminum || 0);
+      const deltaIn = 5 * 3 * 1.5 * 0.36 * (prices.bauxite || 0);
+      return { gain: Math.max(0, (deltaOut - deltaIn) * numCities * taxMult), label: "if 5 Alu Refs/city" };
+    }
+    if (projKey === "arms_stockpile") {
+      // +20% munitions output, Lead unchanged!
+      const deltaOut = 5 * 18 * 1.5 * 0.2 * (prices.munitions || 0);
+      return { gain: Math.max(0, deltaOut * numCities * taxMult), label: "if 5 Mun Facs/city" };
+    }
+    if (projKey === "emergency_gasoline_reserve") {
+      const deltaOut = 5 * 6 * 1.5 * 1.0 * (prices.gasoline || 0);
+      const deltaIn = 5 * 3 * 1.5 * 1.0 * (prices.oil || 0);
+      return { gain: Math.max(0, (deltaOut - deltaIn) * numCities * taxMult), label: "if 5 Oil Refs/city" };
+    }
+    if (projKey === "uranium_enrichment_program") {
+      if (!allowedRaws.has("uranium_mine")) return { gain: 0, label: "not on your continent" };
+      const deltaOut = 5 * 3 * 1.5 * (prices.uranium || 0);
+      return { gain: Math.max(0, deltaOut * numCities * taxMult), label: "if 5 Uran Mines/city" };
+    }
+    if (projKey === "mass_irrigation") {
+      const effRad = radPenalty * (projects.fallout_shelter ? 0.85 : 1);
+      const deltaPerFarm = avgLand * (1 / 400 - 1 / 500) * 12 * 1.5 * Math.max(0, 1 - effRad) * (prices.food || 74);
+      return { gain: Math.max(0, deltaPerFarm * 5 * numCities * taxMult), label: "if 5 Farms/city" };
+    }
+    return { gain: 0, label: "" };
+  };
+
   for (const p of ECON_PROJECTS) {
     if (projects[p.key]) continue;
     if (p.maxCities !== undefined && numCities > p.maxCities) continue;
@@ -1286,6 +1395,9 @@ export function runClientOptimization(
     for (const [r, qty] of Object.entries(p.res)) cost += qty * (prices[r] || 0);
 
     let dailyGain = 0;
+    let isPotentialGain = false;
+    let note = p.effect;
+
     if (p.flatDailyGain) {
       dailyGain = p.flatDailyGain;
     } else if (p.simulatable) {
@@ -1306,6 +1418,16 @@ export function runClientOptimization(
         ).netProfit;
       }
       dailyGain = Math.max(0, simTotal - currentTotalNet);
+
+      // If nation doesn't currently run that resource building, show fast O(1) potential ROI
+      if (dailyGain <= 0) {
+        const pot = potentialResourceGain(p.key);
+        if (pot.gain > 0) {
+          dailyGain = pot.gain;
+          isPotentialGain = true;
+          note = `${p.effect} (Potential ROI ${pot.label})`;
+        }
+      }
     }
 
     recs.push({
@@ -1314,9 +1436,10 @@ export function runClientOptimization(
       category: "PROJECT",
       cost: Math.round(cost),
       dailyGain: Math.round(dailyGain),
+      isPotentialGain,
       paybackDays: dailyGain > 0 ? Math.round((cost / dailyGain) * 10) / 10 : null,
       eligible,
-      note: p.effect,
+      note,
     });
   }
 
@@ -1342,6 +1465,7 @@ export function runClientOptimization(
       taxPct: opts.taxPct,
       priceMode: opts.priceMode,
       joinConvenience: opts.joinConvenience,
+      skipLowInfra: opts.skipLowInfra,
       radVal,
       prices,
     },
@@ -1350,8 +1474,9 @@ export function runClientOptimization(
       optimalDailyNet: optimalTotalNet,
       dailyGain: optimalTotalNet - currentTotalNet,
       monthlyGain: (optimalTotalNet - currentTotalNet) * 30,
-      citiesNeedingChanges: cities.filter((c) => c.dailyGain > 5000).length,
+      citiesNeedingChanges: cities.filter((c) => !c.skippedLowInfra && c.dailyGain > 5000).length,
       unpoweredCities: cities.filter((c) => !c.current.powered).length,
+      skippedLowInfraCities: skippedCities.length,
       joinedNotes,
     },
     slotProfitability,
