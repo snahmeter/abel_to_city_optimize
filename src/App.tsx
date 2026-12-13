@@ -110,6 +110,7 @@ export default function App() {
   const [priceMode, setPriceMode] = useState<"today" | "avg90">("today");
   const [joinConvenience, setJoinConvenience] = useState<boolean>(true);
   const [skipLowInfra, setSkipLowInfra] = useState<boolean>(true);
+  const [wartimeMode, setWartimeMode] = useState<boolean>(false);
 
   const [bundle, setBundle] = useState<FetchedPnWBundle | null>(null);
   const [loading, setLoading] = useState(false);
@@ -169,8 +170,9 @@ export default function App() {
       priceMode,
       joinConvenience,
       skipLowInfra,
+      wartimeMode,
     });
-  }, [bundle, mmrInput, taxInput, priceMode, joinConvenience, skipLowInfra]);
+  }, [bundle, mmrInput, taxInput, priceMode, joinConvenience, skipLowInfra, wartimeMode]);
 
   const copyText = (key: string | number, text: string) => {
     navigator.clipboard.writeText(text);
@@ -351,6 +353,15 @@ export default function App() {
                   />
                   Do not rebuild low infra cities
                 </label>
+
+                <label className="flex cursor-pointer items-center gap-1.5 font-mono-data text-[11px] font-bold text-[#9a4d00]">
+                  <input
+                    type="checkbox"
+                    checked={wartimeMode}
+                    onChange={(e) => setWartimeMode(e.target.checked)}
+                  />
+                  Wartime Build Mode (optimize for 900 infra + 800 rad)
+                </label>
               </div>
 
               <div className="flex flex-wrap items-center gap-1">
@@ -413,6 +424,7 @@ export default function App() {
                   {data.nation.continent} · {data.nation.domesticPolicy || "NO POLICY"})
                 </span>
                 <span className="font-mono-data text-[10px] font-normal">
+                  {data.params.wartimeMode ? "⚠ WARTIME STRESS-TEST (900 INFRA / 800 RAD) · " : ""}
                   LOCKED MMR: {data.params.mmr} · COMBINED RAD: {data.params.radVal} · PRICES:{" "}
                   {data.params.priceMode === "avg90" ? "90D AVG" : "TODAY"}
                 </span>
@@ -670,12 +682,22 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {data.recommendations.slice(0, 12).map((r) => (
+                      {data.recommendations.slice(0, 20).map((r) => (
                         <tr key={r.key} className={!r.eligible ? "opacity-60" : ""}>
                           <td className="font-bold">
                             {r.category === "EXPANSION" && (
                               <span className="mr-1 bg-[#1e2d3d] px-1 py-0.5 font-mono-data text-[9px] text-white">
                                 CITY
+                              </span>
+                            )}
+                            {r.category === "INFRA" && (
+                              <span className="mr-1 bg-[#2c3e2f] px-1 py-0.5 font-mono-data text-[9px] text-white">
+                                INFRA
+                              </span>
+                            )}
+                            {r.category === "LAND" && (
+                              <span className="mr-1 bg-[#7a5a1c] px-1 py-0.5 font-mono-data text-[9px] text-white">
+                                LAND
                               </span>
                             )}
                             {r.name}

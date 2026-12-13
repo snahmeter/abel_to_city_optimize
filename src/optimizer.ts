@@ -445,6 +445,7 @@ export interface OptimizationOutput {
     priceMode: "today" | "avg90";
     joinConvenience: boolean;
     skipLowInfra: boolean;
+    wartimeMode: boolean;
     radVal: number;
     prices: Record<string, number>;
   };
@@ -825,9 +826,14 @@ function optimizeCityBuild(
   domesticPolicy: string,
   prices: Record<string, number>,
   mmr: [number, number, number, number],
-  taxPct: number
+  taxPct: number,
+  wartimeMode = false
 ): BuildMap {
   const totalSlots = Math.floor(infra / 50);
+  // In Wartime Mode, we still fill all current slots (pre-war swap),
+  // but score every candidate assuming the city is bombed/rebuilt to min(infra, 900) & 800 radiation!
+  const evalInfra = wartimeMode ? Math.min(infra, 900) : infra;
+  const evalRadPenalty = wartimeMode ? 0.8 : radPenalty;
   const hasItc = Boolean(projects.international_trade_center);
   const hasTsat = Boolean(projects.telecommunications_satellite);
   const hasCrc = Boolean(projects.clinical_research_center);
@@ -879,25 +885,37 @@ function optimizeCityBuild(
   };
 
   const score = (b: BuildMap) =>
-    evaluateCity(b, infra, land, ageDays, continent, radPenalty, projects, domesticPolicy, prices, taxPct)
-      .netProfit;
+    evaluateCity(
+      b,
+      evalInfra,
+      land,
+      ageDays,
+      continent,
+      evalRadPenalty,
+      projects,
+      domesticPolicy,
+      prices,
+      taxPct
+    ).netProfit;
 
-  const slotRanks = computeSlotProfitability(continent, land, radPenalty, projects, prices);
+  const slotRanks = computeSlotProfitability(continent, land, evalRadPenalty, projects, prices);
   const seed1 = makeBase();
   let rem = freeSlots;
-  for (const [k, qty] of [
-    ["subway", 1],
-    ["stadium", 3],
-    ["shopping_mall", 5],
-    ["bank", 6],
-    ["supermarket", 1],
-    ["police_station", 1],
-    ["hospital", 4],
-    ["recycling_center", 4],
-  ] as const) {
-    const take = Math.min(rem, Math.min(qty, caps[k]));
-    seed1[k] = take;
-    rem -= take;
+  if (!wartimeMode) {
+    for (const [k, qty] of [
+      ["subway", 1],
+      ["stadium", 3],
+      ["shopping_mall", 5],
+      ["bank", 6],
+      ["supermarket", 1],
+      ["police_station", 1],
+      ["hospital", 4],
+      ["recycling_center", 4],
+    ] as const) {
+      const take = Math.min(rem, Math.min(qty, caps[k]));
+      seed1[k] = take;
+      rem -= take;
+    }
   }
   for (const r of slotRanks) {
     if (rem <= 0 || r.netPerSlotFull <= 0) break;
@@ -1026,17 +1044,59 @@ function diffBuilds(cur: BuildMap, opt: BuildMap) {
   return changes;
 }
 
-function nextCityCost(numCities: number, projects: Record<string, boolean>, domesticPolicy: string): number {
+function policyDiscountPct(projects: Record<string, boolean>): number {
+  const polMult =
+    1 +
+    (projects.government_support_agency ? 0.5 : 0) +
+    (projects.bureau_of_domestic_affairs ? 0.25 : 0);
+  return 0.05 * polMult; // 5%, 7.5% (GSA), or 8.75% (GSA + BDA)
+}
+
+function nextCityCost(numCities: number, projects: Record<string, boolean>): number {
   const x = numCities;
-  let cost = 50000 * (x - 1) ** 3 + 150000 * x + 75000;
-  if (domesticPolicy === "MANIFEST_DESTINY") {
-    const polMult =
-      1 +
-      (projects.government_support_agency ? 0.5 : 0) +
-      (projects.bureau_of_domestic_affairs ? 0.25 : 0);
-    cost *= 1 - 0.05 * polMult;
+  const base = 50000 * (x - 1) ** 3 + 150000 * x + 75000;
+  // Assume player switches to Manifest Destiny before buying a city
+  return Math.round(base * (1 - policyDiscountPct(projects)));
+}
+
+function infraPurchaseCost(
+  fromInfra: number,
+  toInfra: number,
+  projects: Record<string, boolean>
+): number {
+  if (toInfra <= fromInfra) return 0;
+  let total = 0;
+  let cur = fromInfra;
+  while (cur < toInfra) {
+    const step = Math.min(100, toInfra - cur);
+    const unit = Math.pow(Math.abs(cur - 10), 2.2) / 710 + 300;
+    total += unit * step;
+    cur += step;
   }
-  return Math.round(cost);
+  let disc = policyDiscountPct(projects); // Assume Urbanization policy
+  if (projects.center_for_civil_engineering) disc += 0.05;
+  if (projects.advanced_engineering_corps) disc += 0.05;
+  return Math.round(total * Math.max(0.1, 1 - disc));
+}
+
+function landPurchaseCost(
+  fromLand: number,
+  toLand: number,
+  projects: Record<string, boolean>
+): number {
+  if (toLand <= fromLand) return 0;
+  let total = 0;
+  let cur = fromLand;
+  while (cur < toLand) {
+    const step = Math.min(500, toLand - cur);
+    const unit = 0.002 * Math.pow(cur - 20, 2) + 50;
+    total += unit * step;
+    cur += step;
+  }
+  let disc = policyDiscountPct(projects); // Assume Rapid Expansion policy
+  if (projects.arable_land_agency) disc += 0.05;
+  if (projects.advanced_engineering_corps) disc += 0.05;
+  return Math.round(total * Math.max(0.1, 1 - disc));
 }
 
 export function runClientOptimization(
@@ -1047,6 +1107,7 @@ export function runClientOptimization(
     priceMode: "today" | "avg90";
     joinConvenience: boolean;
     skipLowInfra: boolean;
+    wartimeMode: boolean;
   }
 ): OptimizationOutput {
   const n: RawNation = bundle.nation;
@@ -1084,13 +1145,16 @@ export function runClientOptimization(
       currentImpTotal += v;
     }
 
+    const evalInfra = opts.wartimeMode ? Math.min(infra, 900) : infra;
+    const evalRad = opts.wartimeMode ? 0.8 : radPenalty;
+
     const curEval = evaluateCity(
       curBuild,
-      infra,
+      evalInfra,
       land,
       ageDays,
       continent,
-      radPenalty,
+      evalRad,
       projects,
       domesticPolicy,
       prices,
@@ -1132,15 +1196,16 @@ export function runClientOptimization(
       domesticPolicy,
       prices,
       mmr,
-      opts.taxPct
+      opts.taxPct,
+      opts.wartimeMode
     );
     const optEval = evaluateCity(
       optBuild,
-      infra,
+      evalInfra,
       land,
       ageDays,
       continent,
-      radPenalty,
+      evalRad,
       projects,
       domesticPolicy,
       prices,
@@ -1192,11 +1257,11 @@ export function runClientOptimization(
         for (const c of tierCities) {
           total += evaluateCity(
             candidateBuild,
-            c.infrastructure,
+            opts.wartimeMode ? Math.min(c.infrastructure, 900) : c.infrastructure,
             c.land,
             c.ageDays,
             continent,
-            radPenalty,
+            opts.wartimeMode ? 0.8 : radPenalty,
             projects,
             domesticPolicy,
             prices,
@@ -1216,11 +1281,11 @@ export function runClientOptimization(
           c.optimalBuild = { ...bestUnifiedBuild };
           c.optimal = evaluateCity(
             c.optimalBuild,
-            c.infrastructure,
+            opts.wartimeMode ? Math.min(c.infrastructure, 900) : c.infrastructure,
             c.land,
             c.ageDays,
             continent,
-            radPenalty,
+            opts.wartimeMode ? 0.8 : radPenalty,
             projects,
             domesticPolicy,
             prices,
@@ -1338,7 +1403,7 @@ export function runClientOptimization(
   const taxMult = Math.max(0, 1 - opts.taxPct / 100);
 
   const recs: OptimizationOutput["recommendations"] = [];
-  const ncCost = nextCityCost(numCities, projects, domesticPolicy);
+  const ncCost = nextCityCost(numCities, projects);
   recs.push({
     key: "next_city",
     name: `Buy City #${numCities + 1}`,
@@ -1347,8 +1412,174 @@ export function runClientOptimization(
     dailyGain: Math.round(avgCityNet),
     paybackDays: avgCityNet > 0 ? Math.round((ncCost / avgCityNet) * 10) / 10 : null,
     eligible: true,
-    note: `Based on your avg city net profit ($${Math.round(avgCityNet).toLocaleString()}/day).`,
+    note: `Assumes Manifest Destiny (-${(policyDiscountPct(projects) * 100).toFixed(2)}%). Gain = avg city net ($${Math.round(avgCityNet).toLocaleString()}/d).`,
   });
+
+  // Expansion ROI: 1) Rebuild all cities to max city infra, 2) +250 infra above max, 3) +1000/+2000/+3000 land
+  if (cities.length > 0) {
+    const maxInfra = Math.max(...cities.map((c) => c.infrastructure));
+    const repCity = cities.find((c) => c.infrastructure === maxInfra) || cities[0];
+    const optBuildAtMax = optimizeCityBuild(
+      repCity.optimalBuild,
+      maxInfra,
+      avgLand,
+      repCity.ageDays,
+      continent,
+      radPenalty,
+      projects,
+      domesticPolicy,
+      prices,
+      mmr,
+      opts.taxPct,
+      false
+    );
+
+    // 1) Rebuild infra in all cities below maxInfra up to maxInfra
+    const belowMax = cities.filter((c) => c.infrastructure < maxInfra - 1);
+    if (belowMax.length > 0) {
+      let rebuildCost = 0;
+      let rebuildGain = 0;
+      for (const c of belowMax) {
+        rebuildCost += infraPurchaseCost(c.infrastructure, maxInfra, projects);
+        const before = evaluateCity(
+          c.optimalBuild,
+          c.infrastructure,
+          c.land,
+          c.ageDays,
+          continent,
+          radPenalty,
+          projects,
+          domesticPolicy,
+          prices,
+          opts.taxPct
+        ).netProfit;
+        const after = evaluateCity(
+          optBuildAtMax,
+          maxInfra,
+          c.land,
+          c.ageDays,
+          continent,
+          radPenalty,
+          projects,
+          domesticPolicy,
+          prices,
+          opts.taxPct
+        ).netProfit;
+        rebuildGain += Math.max(0, after - before);
+      }
+      recs.push({
+        key: "infra_to_max",
+        name: `Rebuild ${belowMax.length} Cities to ${Math.round(maxInfra).toLocaleString()} Infra`,
+        category: "INFRA",
+        cost: rebuildCost,
+        dailyGain: Math.round(rebuildGain),
+        paybackDays: rebuildGain > 0 ? Math.round((rebuildCost / rebuildGain) * 10) / 10 : null,
+        eligible: true,
+        note: `Brings all ${belowMax.length} smaller/damaged cities up to your max city (${Math.round(maxInfra).toLocaleString()} infra).`,
+      });
+    }
+
+    // 2) Add +250 infra on top of maxInfra across all cities (incremental from maxInfra -> maxInfra + 250)
+    const targetPlus250 = maxInfra + 250;
+    const optBuildPlus250 = optimizeCityBuild(
+      optBuildAtMax,
+      targetPlus250,
+      avgLand,
+      repCity.ageDays,
+      continent,
+      radPenalty,
+      projects,
+      domesticPolicy,
+      prices,
+      mmr,
+      opts.taxPct,
+      false
+    );
+    let plus250Cost = 0;
+    let plus250Gain = 0;
+    for (const c of cities) {
+      plus250Cost += infraPurchaseCost(maxInfra, targetPlus250, projects);
+      const atMax = evaluateCity(
+        optBuildAtMax,
+        maxInfra,
+        c.land,
+        c.ageDays,
+        continent,
+        radPenalty,
+        projects,
+        domesticPolicy,
+        prices,
+        opts.taxPct
+      ).netProfit;
+      const atPlus250 = evaluateCity(
+        optBuildPlus250,
+        targetPlus250,
+        c.land,
+        c.ageDays,
+        continent,
+        radPenalty,
+        projects,
+        domesticPolicy,
+        prices,
+        opts.taxPct
+      ).netProfit;
+      plus250Gain += Math.max(0, atPlus250 - atMax);
+    }
+    recs.push({
+      key: "infra_plus_250",
+      name: `Add +250 Infra (${Math.round(maxInfra).toLocaleString()} → ${Math.round(targetPlus250).toLocaleString()}) All Cities`,
+      category: "INFRA",
+      cost: plus250Cost,
+      dailyGain: Math.round(plus250Gain),
+      paybackDays: plus250Gain > 0 ? Math.round((plus250Cost / plus250Gain) * 10) / 10 : null,
+      eligible: true,
+      note: `Incremental cost & gain of +250 infra (+5 slots) above max across all ${cities.length} cities.`,
+    });
+
+    // 3) Add +1,000 / +2,000 / +3,000 Land to every city
+    for (const deltaLand of [1000, 2000, 3000]) {
+      let landCostTotal = 0;
+      let landGainTotal = 0;
+      for (const c of cities) {
+        landCostTotal += landPurchaseCost(c.land, c.land + deltaLand, projects);
+        const before = evaluateCity(
+          c.optimalBuild,
+          c.infrastructure,
+          c.land,
+          c.ageDays,
+          continent,
+          radPenalty,
+          projects,
+          domesticPolicy,
+          prices,
+          opts.taxPct
+        ).netProfit;
+        const after = evaluateCity(
+          c.optimalBuild,
+          c.infrastructure,
+          c.land + deltaLand,
+          c.ageDays,
+          continent,
+          radPenalty,
+          projects,
+          domesticPolicy,
+          prices,
+          opts.taxPct
+        ).netProfit;
+        landGainTotal += Math.max(0, after - before);
+      }
+      recs.push({
+        key: `land_plus_${deltaLand}`,
+        name: `Add +${deltaLand.toLocaleString()} Land to Every City`,
+        category: "LAND",
+        cost: landCostTotal,
+        dailyGain: Math.round(landGainTotal),
+        paybackDays: landGainTotal > 0 ? Math.round((landCostTotal / landGainTotal) * 10) / 10 : null,
+        eligible: true,
+        note: `Lowers disease & boosts farm output across all ${cities.length} cities (evaluated on current optimal build).`,
+      });
+    }
+  }
 
   // Closed-form potential daily gain per city if a nation doesn't currently run that resource building
   const potentialResourceGain = (projKey: string): { gain: number; label: string } => {
@@ -1393,6 +1624,8 @@ export function runClientOptimization(
     const eligible = p.prereqs.every((pr) => projects[pr]) && numCities >= p.minCities;
     let cost = p.money;
     for (const [r, qty] of Object.entries(p.res)) cost += qty * (prices[r] || 0);
+    // Assume player switches to Technological Advancement before buying a National Project
+    cost *= 1 - policyDiscountPct(projects);
 
     let dailyGain = 0;
     let isPotentialGain = false;
@@ -1466,7 +1699,8 @@ export function runClientOptimization(
       priceMode: opts.priceMode,
       joinConvenience: opts.joinConvenience,
       skipLowInfra: opts.skipLowInfra,
-      radVal,
+      wartimeMode: opts.wartimeMode,
+      radVal: opts.wartimeMode ? 800 : radVal,
       prices,
     },
     summary: {
