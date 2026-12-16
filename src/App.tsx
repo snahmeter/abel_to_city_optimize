@@ -130,6 +130,7 @@ function formatShortBuild(b: BuildMap): string {
 }
 
 export default function App() {
+  const [sessionOnlyKey, setSessionOnlyKey] = useState<boolean>(false);
   const [apiKey, setApiKey] = useState<string>(() => localStorage.getItem(STORAGE_KEY_API) || "");
   const [nationIdInput, setNationIdInput] = useState<string>(
     () => localStorage.getItem(STORAGE_KEY_NATION) || ""
@@ -171,7 +172,11 @@ export default function App() {
       setError("Enter your Politics & War API key (found on your in-game Account page).");
       return;
     }
-    localStorage.setItem(STORAGE_KEY_API, key);
+    if (!sessionOnlyKey) {
+      localStorage.setItem(STORAGE_KEY_API, key);
+    } else {
+      localStorage.removeItem(STORAGE_KEY_API);
+    }
     const cleanMmr = mmrInput.replace(/\D/g, "").padEnd(4, "0").slice(0, 4);
     setMmrInput(cleanMmr);
     localStorage.setItem(STORAGE_KEY_MMR, cleanMmr);
@@ -369,10 +374,10 @@ export default function App() {
           <div className="flex flex-wrap items-center justify-between gap-2 bg-[#1e2d3d] px-3 py-2 text-[#f5f3ea] border-b-2 border-[#0e1720]">
             <div>
               <div className="font-serif-title text-xl font-bold tracking-wide">
-                ORBIS CITY BUILD &amp; PROJECT OPTIMIZER
+                ORBIS CITY OPTIMIZER
               </div>
               <div className="font-mono-data text-[11px] text-[#c8d4e0]">
-                POLITICS &amp; WAR // 100% CLIENT-SIDE ECONOMIC LEDGER &amp; BULK IMPORT PLAYBOOK
+                Politics &amp; War city builds, bulk import &amp; alliance tier audit
               </div>
             </div>
             <div className="text-right font-mono-data text-[11px] text-[#d6e0ea]">
@@ -440,22 +445,25 @@ export default function App() {
               </label>
               <label className="flex flex-col gap-1 text-[10px] font-bold uppercase text-[#33322c]">
                 <span>
-                  P&amp;W API Key (saved in browser) ·{" "}
+                  P&amp;W API Key ·{" "}
                   <a
                     href="https://politicsandwar.com/account/#7"
                     target="_blank"
                     rel="noreferrer"
                     className="normal-case"
                   >
-                    Get key ↗
+                    Get blank key ↗
                   </a>
                 </span>
                 <input
                   type="password"
                   value={apiKey}
                   onChange={(e) => {
-                    setApiKey(e.target.value);
-                    localStorage.setItem(STORAGE_KEY_API, e.target.value.trim());
+                    const val = e.target.value;
+                    setApiKey(val);
+                    if (!sessionOnlyKey) {
+                      localStorage.setItem(STORAGE_KEY_API, val.trim());
+                    }
                   }}
                   placeholder="Paste blank read-only API key..."
                   className="old-input w-64 font-mono-data"
@@ -496,7 +504,61 @@ export default function App() {
                   CLEAR KEY
                 </button>
               )}
+              <label className="flex cursor-pointer items-center gap-1.5 pb-1 font-mono-data text-[10px] text-[#3b3a33]">
+                <input
+                  type="checkbox"
+                  checked={sessionOnlyKey}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setSessionOnlyKey(checked);
+                    if (checked) {
+                      localStorage.removeItem(STORAGE_KEY_API);
+                    } else if (apiKey.trim()) {
+                      localStorage.setItem(STORAGE_KEY_API, apiKey.trim());
+                    }
+                  }}
+                />
+                Don&apos;t save key (session only)
+              </label>
             </div>
+
+            {/* Compact Key Safety Info */}
+            <details className="border-t border-[#c7c3b2] pt-1.5 font-mono-data text-[10px] text-[#45433b]">
+              <summary className="cursor-pointer font-bold text-[#1e2d3d]">
+                Key Safety &amp; Verification (click to inspect)
+              </summary>
+              <div className="mt-1 space-y-0.5 pl-3">
+                <div>
+                  1. Create a <strong>blank API key with zero extra permissions</strong> at{" "}
+                  <a
+                    href="https://politicsandwar.com/account/#7"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    politicsandwar.com/account/#7 ↗
+                  </a>{" "}
+                  (you can delete or regenerate it anytime).
+                </div>
+                <div>
+                  2. This page sets a strict browser <code>Content-Security-Policy</code> (
+                  <code>connect-src https://api.politicsandwar.com</code>) — your browser physically
+                  blocks network requests to any other domain.
+                </div>
+                <div>
+                  3. Verify in <strong>F12 → Network</strong> that only{" "}
+                  <code>api.politicsandwar.com/graphql</code> is contacted, or read the full API
+                  code in{" "}
+                  <a
+                    href="https://github.com/snahmeter/abel_to_city_optimize/blob/main/src/pnwApi.ts"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    src/pnwApi.ts ↗
+                  </a>
+                  .
+                </div>
+              </div>
+            </details>
 
             {/* Instant Switches Bar: Price Basis + Join Convenience + MMR Presets */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#c7c3b2] pt-2">
@@ -1426,7 +1488,22 @@ export default function App() {
         )}
 
         <footer className="border-t border-[#9c9888] pt-2 pb-4 text-center font-mono-data text-[10px] text-[#5c5a4f]">
-          ORBIS CITY OPTIMIZER · 100% CLIENT-SIDE STATIC WEB APP · READY FOR GITHUB PAGES
+          Source:{" "}
+          <a
+            href="https://github.com/snahmeter/abel_to_city_optimize"
+            target="_blank"
+            rel="noreferrer"
+          >
+            github.com/snahmeter/abel_to_city_optimize
+          </a>{" "}
+          · API code:{" "}
+          <a
+            href="https://github.com/snahmeter/abel_to_city_optimize/blob/main/src/pnwApi.ts"
+            target="_blank"
+            rel="noreferrer"
+          >
+            src/pnwApi.ts
+          </a>
         </footer>
       </div>
     </div>
