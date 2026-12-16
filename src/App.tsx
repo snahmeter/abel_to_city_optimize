@@ -2,10 +2,41 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   fmtMoney,
   runClientOptimization,
+  runTierAudit,
   type BuildMap,
   type OptimizationOutput,
+  type TierAuditOutput,
+  type TierAuditRow,
 } from "./optimizer";
-import { fetchPnWBundle, type FetchedPnWBundle } from "./pnwApi";
+import {
+  fetchAllAllianceNations,
+  fetchPnWBundle,
+  type FetchedPnWBundle,
+  type RawNation,
+} from "./pnwApi";
+
+const CITY_TIERS: Array<{ id: string; label: string; min: number; max: number | null }> = [
+  { id: "ALL", label: "ALL", min: 1, max: null },
+  { id: "1-5", label: "1–5", min: 1, max: 5 },
+  { id: "6-10", label: "6–10", min: 6, max: 10 },
+  { id: "11-15", label: "11–15", min: 11, max: 15 },
+  { id: "16-20", label: "16–20", min: 16, max: 20 },
+  { id: "21-25", label: "21–25", min: 21, max: 25 },
+  { id: "26-30", label: "26–30", min: 26, max: 30 },
+  { id: "31-35", label: "31–35", min: 31, max: 35 },
+  { id: "36-40", label: "36–40", min: 36, max: 40 },
+  { id: "41-45", label: "41–45", min: 41, max: 45 },
+  { id: "46-50", label: "46–50", min: 46, max: 50 },
+  { id: "51+", label: "51+", min: 51, max: null },
+];
+
+function tierIdForCities(numCities: number): string {
+  for (const t of CITY_TIERS) {
+    if (t.id === "ALL") continue;
+    if (numCities >= t.min && (t.max === null || numCities <= t.max)) return t.id;
+  }
+  return "41-45";
+}
 
 const STORAGE_KEY_API = "pnw_city_opt_api_key";
 const STORAGE_KEY_NATION = "pnw_city_opt_nation_id";
@@ -118,6 +149,21 @@ export default function App() {
   const [expandedCityId, setExpandedCityId] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
 
+  // Alliance Tier Audit state (caches entire alliance once for instant tier switching)
+  const [activeTab, setActiveTab] = useState<"optimizer" | "tier">("optimizer");
+  const [selectedTierId, setSelectedTierId] = useState<string>("41-45");
+  const [allianceNations, setAllianceNations] = useState<RawNation[] | null>(null);
+  const [tierProgress, setTierProgress] = useState<{ loaded: number; total: number }>({
+    loaded: 0,
+    total: 0,
+  });
+  const [tierLoading, setTierLoading] = useState(false);
+  const [tierError, setTierError] = useState<string | null>(null);
+  const [tierSortKey, setTierSortKey] = useState<
+    "efficiencyPct" | "dailyLoss" | "currentDailyNet" | "numCities" | "avgInfra" | "leaderName"
+  >("efficiencyPct");
+  const [tierSortAsc, setTierSortAsc] = useState(true);
+
   const handleFetch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const key = apiKey.trim();
@@ -141,6 +187,7 @@ export default function App() {
       }
       const fetched = await fetchPnWBundle(key, nid && !Number.isNaN(nid) ? nid : undefined);
       setBundle(fetched);
+      setSelectedTierId(tierIdForCities(Number(fetched.nation.num_cities || 1)));
       if (!nationIdInput.trim()) {
         const detected = String(fetched.nation.id);
         setNationIdInput(detected);
@@ -173,6 +220,112 @@ export default function App() {
       wartimeMode,
     });
   }, [bundle, mmrInput, taxInput, priceMode, joinConvenience, skipLowInfra, wartimeMode]);
+
+  const tierCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    if (!allianceNations) return counts;
+    counts.ALL = allianceNations.length;
+    for (const n of allianceNations) {
+      const tid = tierIdForCities(Number(n.num_cities || 0));
+      counts[tid] = (counts[tid] || 0) + 1;
+    }
+    return counts;
+  }, [allianceNations]);
+
+  const filteredTierNations = useMemo(() => {
+    if (!allianceNations) return null;
+    if (selectedTierId === "ALL") return allianceNations;
+    const tier = CITY_TIERS.find((t) => t.id === selectedTierId);
+    if (!tier) return allianceNations;
+    return allianceNations.filter((n) => {
+      const c = Number(n.num_cities || 0);
+      return c >= tier.min && (tier.max === null || c <= tier.max);
+    });
+  }, [allianceNations, selectedTierId]);
+
+  const tierAudit: TierAuditOutput | null = useMemo(() => {
+    if (!filteredTierNations || !bundle) return null;
+    return runTierAudit(filteredTierNations, bundle, {
+      priceMode,
+      taxPct: Math.max(0, Math.min(100, parseFloat(taxInput) || 0)),
+      skipLowInfra,
+    });
+  }, [filteredTierNations, bundle, priceMode, taxInput, skipLowInfra]);
+
+  const sortedTierRows: TierAuditRow[] = useMemo(() => {
+    if (!tierAudit) return [];
+    return [...tierAudit.rows].sort((a, b) => {
+      if (tierSortKey === "leaderName") {
+        return tierSortAsc
+          ? a.leaderName.localeCompare(b.leaderName)
+          : b.leaderName.localeCompare(a.leaderName);
+      }
+      const diff = a[tierSortKey] - b[tierSortKey];
+      return tierSortAsc ? diff : -diff;
+    });
+  }, [tierAudit, tierSortKey, tierSortAsc]);
+
+  const handleLoadAlliance = async () => {
+    const key = apiKey.trim();
+    const aaId = Number(bundle?.nation.alliance_id || 0);
+    if (!key) {
+      setTierError("Enter your API key first.");
+      return;
+    }
+    if (!aaId) {
+      setTierError("Load your nation first (or your nation is not in an alliance).");
+      return;
+    }
+    setTierLoading(true);
+    setTierError(null);
+    setTierProgress({ loaded: 0, total: 0 });
+    try {
+      const all = await fetchAllAllianceNations(key, aaId, (partial, total) => {
+        setAllianceNations(partial);
+        setTierProgress({ loaded: partial.length, total });
+      });
+      setAllianceNations(all);
+    } catch (err) {
+      setTierError(err instanceof Error ? err.message : "Failed to load alliance members.");
+    } finally {
+      setTierLoading(false);
+    }
+  };
+
+  const handleInspectNation = async (nid: number) => {
+    setNationIdInput(String(nid));
+    localStorage.setItem(STORAGE_KEY_NATION, String(nid));
+    setActiveTab("optimizer");
+    // Instant 0ms load if already cached in allianceNations!
+    const cached = allianceNations?.find((n) => Number(n.id) === nid);
+    if (cached && bundle) {
+      setBundle({ ...bundle, nation: cached });
+      return;
+    }
+    const key = apiKey.trim();
+    if (!key) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const fetched = await fetchPnWBundle(key, nid);
+      setBundle(fetched);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load nation.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const toggleTierSort = (
+    key: "efficiencyPct" | "dailyLoss" | "currentDailyNet" | "numCities" | "avgInfra" | "leaderName"
+  ) => {
+    if (tierSortKey === key) {
+      setTierSortAsc(!tierSortAsc);
+    } else {
+      setTierSortKey(key);
+      setTierSortAsc(key === "efficiencyPct" || key === "leaderName");
+    }
+  };
 
   const copyText = (key: string | number, text: string) => {
     navigator.clipboard.writeText(text);
@@ -238,6 +391,38 @@ export default function App() {
                 </strong>
               </div>
             </div>
+          </div>
+
+          {/* Classic Mode Navigation Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#e8e4d6] px-3 py-1.5 border-b border-[#9c9888]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab("optimizer")}
+                className={`old-btn ${activeTab === "optimizer" ? "old-btn-active" : ""}`}
+              >
+                [1] CITY OPTIMIZER
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("tier");
+                  if (!allianceNations && bundle && !tierLoading) {
+                    handleLoadAlliance();
+                  }
+                }}
+                className={`old-btn ${activeTab === "tier" ? "old-btn-active" : ""}`}
+              >
+                [2] ALLIANCE TIER AUDIT
+                {bundle?.nation.alliance?.acronym ? ` (${bundle.nation.alliance.acronym})` : ""}
+              </button>
+            </div>
+            {bundle && (
+              <div className="font-mono-data text-[10px] text-[#525046]">
+                ACTIVE NATION: <strong>{bundle.nation.nation_name}</strong> ({bundle.nation.num_cities}c)
+                {bundle.nation.alliance?.name ? ` · ${bundle.nation.alliance.name}` : ""}
+              </div>
+            )}
           </div>
 
           {/* Controls Form */}
@@ -360,7 +545,7 @@ export default function App() {
                     checked={wartimeMode}
                     onChange={(e) => setWartimeMode(e.target.checked)}
                   />
-                  Wartime Build Mode (optimize for 900 infra + 800 rad)
+                  Wartime Build Mode (900 infra, 800 rad, 0% crime/disease)
                 </label>
               </div>
 
@@ -414,7 +599,247 @@ export default function App() {
           </div>
         )}
 
-        {data && (
+        {data && activeTab === "tier" && (
+          <div className="space-y-3">
+            <div className="old-panel">
+              <div className="old-panel-header flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  ALLIANCE TIER AUDIT — {(bundle?.nation.alliance?.name || "YOUR ALLIANCE").toUpperCase()}
+                </span>
+                <span className="font-mono-data text-[10px] font-normal text-[#ffe28a]">
+                  KEEPS EACH NATION&apos;S OWN MMR · EXCLUDES VM &amp; APPLICANTS · CLICK ANY NATION TO INSPECT
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#efece0] p-2.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="mr-1 font-mono-data text-[10px] font-bold uppercase text-[#33322c]">
+                    CITY TIER:
+                  </span>
+                  {CITY_TIERS.map((t) => {
+                    const cnt = tierCounts[t.id];
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setSelectedTierId(t.id)}
+                        className={`old-btn ${selectedTierId === t.id ? "old-btn-active" : ""}`}
+                      >
+                        {t.label}
+                        {cnt !== undefined ? ` (${cnt})` : ""}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  disabled={tierLoading}
+                  onClick={handleLoadAlliance}
+                  className="old-btn old-btn-active"
+                >
+                  {tierLoading
+                    ? `LOADING ${tierProgress.loaded}/${tierProgress.total || "?"}...`
+                    : "REFRESH ALLIANCE"}
+                </button>
+              </div>
+            </div>
+
+            {tierError && (
+              <div className="border-2 border-[#990000] bg-[#fceaea] px-3 py-2 font-mono-data text-xs font-bold text-[#7a0000]">
+                ERROR: {tierError}
+              </div>
+            )}
+
+            {tierLoading && (
+              <div className="old-panel px-3 py-2 font-mono-data text-xs text-[#3b3a33] bg-[#f9f6ea]">
+                STREAMING ALLIANCE MEMBERS IN PARALLEL: <strong>{tierProgress.loaded}</strong>
+                {tierProgress.total > 0 ? ` / ${tierProgress.total}` : ""} active nations loaded —
+                tier switching is instant once cached...
+              </div>
+            )}
+
+            {tierAudit && (
+              <>
+                <div className="old-panel">
+                  <div className="old-panel-header-olive flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      TIER {selectedTierId} SUMMARY ({tierAudit.nationsCount} ACTIVE MEMBERS)
+                    </span>
+                    <span className="font-mono-data text-[10px] font-normal">
+                      APPROXIMATED IN {tierAudit.elapsedMs} MS · PRICES:{" "}
+                      {priceMode === "avg90" ? "90D AVG" : "TODAY"}
+                    </span>
+                  </div>
+                  <div className="p-2 overflow-x-auto">
+                    <table className="old-table">
+                      <thead>
+                        <tr>
+                          <th>Active Nations in Tier</th>
+                          <th>Tier Avg Efficiency</th>
+                          <th>Nations Below 90%</th>
+                          <th>Total Tier Daily Leak</th>
+                          <th>30-Day Tier Leak</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr className="text-center font-mono-data font-bold">
+                          <td>{tierAudit.nationsCount}</td>
+                          <td
+                            className={
+                              tierAudit.avgEfficiencyPct < 85
+                                ? "text-[#990000]"
+                                : tierAudit.avgEfficiencyPct < 94
+                                ? "text-[#9a4d00]"
+                                : "text-[#135e28]"
+                            }
+                          >
+                            {tierAudit.avgEfficiencyPct}%
+                          </td>
+                          <td className={tierAudit.under90Count > 0 ? "text-[#990000]" : "text-[#135e28]"}>
+                            {tierAudit.under90Count}
+                          </td>
+                          <td className="text-[#990000]">-{fmtMoney(tierAudit.totalDailyLoss)}/day</td>
+                          <td className="text-[#990000]">
+                            -{fmtMoney(tierAudit.totalDailyLoss * 30)}/mo
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="old-panel">
+                  <div className="old-panel-header">
+                    NATION BUILD EFFICIENCY LEDGER (SORTED WORST &rarr; BEST)
+                  </div>
+                  <div className="p-2 overflow-x-auto">
+                    {sortedTierRows.length === 0 ? (
+                      <div className="p-4 text-center font-mono-data text-xs text-[#525046]">
+                        No active non-VM members found in tier {selectedTierId}.
+                      </div>
+                    ) : (
+                      <table className="old-table">
+                        <thead>
+                          <tr>
+                            <th
+                              className="cursor-pointer text-left"
+                              onClick={() => toggleTierSort("leaderName")}
+                            >
+                              Leader (Nation){" "}
+                              {tierSortKey === "leaderName" ? (tierSortAsc ? "▲" : "▼") : ""}
+                            </th>
+                            <th
+                              className="cursor-pointer text-right"
+                              onClick={() => toggleTierSort("numCities")}
+                            >
+                              Cities {tierSortKey === "numCities" ? (tierSortAsc ? "▲" : "▼") : ""}
+                            </th>
+                            <th
+                              className="cursor-pointer text-right"
+                              onClick={() => toggleTierSort("avgInfra")}
+                            >
+                              Avg Infra {tierSortKey === "avgInfra" ? (tierSortAsc ? "▲" : "▼") : ""}
+                            </th>
+                            <th className="text-center">Avg MMR</th>
+                            <th
+                              className="cursor-pointer text-right"
+                              onClick={() => toggleTierSort("efficiencyPct")}
+                            >
+                              Efficiency {tierSortKey === "efficiencyPct" ? (tierSortAsc ? "▲" : "▼") : ""}
+                            </th>
+                            <th
+                              className="cursor-pointer text-right"
+                              onClick={() => toggleTierSort("currentDailyNet")}
+                            >
+                              Current Net {tierSortKey === "currentDailyNet" ? (tierSortAsc ? "▲" : "▼") : ""}
+                            </th>
+                            <th
+                              className="cursor-pointer text-right"
+                              onClick={() => toggleTierSort("dailyLoss")}
+                            >
+                              Est. Daily Leak {tierSortKey === "dailyLoss" ? (tierSortAsc ? "▲" : "▼") : ""}
+                            </th>
+                            <th className="text-left">Flags</th>
+                            <th className="text-center">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sortedTierRows.map((r) => (
+                            <tr
+                              key={r.nationId}
+                              onClick={() => handleInspectNation(r.nationId)}
+                              className="cursor-pointer"
+                            >
+                              <td>
+                                <span className="font-bold text-[#003388] underline">
+                                  {r.leaderName}
+                                </span>
+                                <span className="ml-1.5 text-[11px] text-[#3b3a33]">
+                                  ({r.nationName})
+                                </span>
+                                <span className="ml-1.5 font-mono-data text-[10px] text-[#525046]">
+                                  [{r.continent}]
+                                </span>
+                              </td>
+                              <td className="text-right font-mono-data font-bold">{r.numCities}</td>
+                              <td className="text-right font-mono-data">
+                                {r.avgInfra.toLocaleString()}
+                              </td>
+                              <td className="text-center font-mono-data">{r.avgMmr}</td>
+                              <td className="text-right font-mono-data font-bold">
+                                <span
+                                  className={`inline-block px-1.5 py-0.5 ${
+                                    r.efficiencyPct < 80
+                                      ? "bg-[#990000] text-white"
+                                      : r.efficiencyPct < 92
+                                      ? "bg-[#d98c2b] text-[#1a1a18]"
+                                      : "bg-[#e7f5ea] text-[#135e28]"
+                                  }`}
+                                >
+                                  {r.efficiencyPct.toFixed(1)}%
+                                </span>
+                              </td>
+                              <td className="text-right font-mono-data">
+                                {fmtMoney(r.currentDailyNet)}/d
+                              </td>
+                              <td
+                                className={`text-right font-mono-data font-bold ${
+                                  r.dailyLoss > 200000
+                                    ? "text-[#990000]"
+                                    : r.dailyLoss > 50000
+                                    ? "text-[#9a4d00]"
+                                    : "text-[#525046]"
+                                }`}
+                              >
+                                {r.dailyLoss > 0 ? `-${fmtMoney(r.dailyLoss)}/d` : "$0"}
+                              </td>
+                              <td className="font-mono-data text-[10px] text-[#990000]">
+                                {r.flags.length > 0 ? r.flags.join(" · ") : "—"}
+                              </td>
+                              <td className="text-center">
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    handleInspectNation(r.nationId);
+                                  }}
+                                  className="old-btn whitespace-nowrap"
+                                >
+                                  INSPECT &rarr;
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {data && activeTab === "optimizer" && (
           <>
             {/* Summary Ledger */}
             <div className="old-panel">
@@ -424,7 +849,7 @@ export default function App() {
                   {data.nation.continent} · {data.nation.domesticPolicy || "NO POLICY"})
                 </span>
                 <span className="font-mono-data text-[10px] font-normal">
-                  {data.params.wartimeMode ? "⚠ WARTIME STRESS-TEST (900 INFRA / 800 RAD) · " : ""}
+                  {data.params.wartimeMode ? "⚠ WARTIME BUILD (900 INFRA / 800 RAD / 0% CRIME & DISEASE) · " : ""}
                   LOCKED MMR: {data.params.mmr} · COMBINED RAD: {data.params.radVal} · PRICES:{" "}
                   {data.params.priceMode === "avg90" ? "90D AVG" : "TODAY"}
                 </span>
@@ -722,6 +1147,83 @@ export default function App() {
                     </tbody>
                   </table>
                 </div>
+              </div>
+            </div>
+
+            {/* Continent Switcher Comparison Table */}
+            <div className="old-panel">
+              <div className="old-panel-header flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  CONTINENT COMPARISON — OPTIMAL DAILY NET BY CONTINENT (
+                  {data.params.priceMode === "avg90" ? "90D AVG" : "TODAY"}
+                  {data.params.wartimeMode ? " · WARTIME MODE" : ""})
+                </span>
+                <span className="font-mono-data text-[10px] font-normal text-[#d6e0ea]">
+                  USES EACH CONTINENT&apos;S RAW RESOURCES &amp; LIVE RADIATION
+                </span>
+              </div>
+              <div className="p-2 overflow-x-auto">
+                <table className="old-table">
+                  <thead>
+                    <tr>
+                      <th className="text-left">Continent</th>
+                      <th className="text-left">Raw Resources</th>
+                      <th className="text-right">Combined Rad</th>
+                      <th className="text-right">Optimal Daily Net</th>
+                      <th className="text-right">Diff vs. Current</th>
+                      <th className="text-right">30-Day Diff</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.continentComparison.map((ct) => (
+                      <tr key={ct.code} className={ct.isCurrent ? "!bg-[#d7e5f2]" : ""}>
+                        <td className="font-bold">
+                          {ct.name}
+                          {ct.isCurrent && (
+                            <span className="ml-1.5 bg-[#1e2d3d] px-1 py-0.5 font-mono-data text-[9px] text-white">
+                              CURRENT
+                            </span>
+                          )}
+                        </td>
+                        <td className="font-mono-data text-[10px] text-[#3b3a33]">{ct.raws}</td>
+                        <td className="text-right font-mono-data">{ct.combinedRad}</td>
+                        <td className="text-right font-mono-data font-bold">
+                          {fmtMoney(ct.optimalDailyNet)}/d
+                        </td>
+                        <td
+                          className={`text-right font-mono-data font-bold ${
+                            ct.isCurrent
+                              ? "text-[#525046]"
+                              : ct.dailyDiffVsCurrent > 0
+                              ? "text-[#135e28]"
+                              : "text-[#990000]"
+                          }`}
+                        >
+                          {ct.isCurrent
+                            ? "—"
+                            : `${ct.dailyDiffVsCurrent >= 0 ? "+" : ""}${fmtMoney(
+                                ct.dailyDiffVsCurrent
+                              )}/d`}
+                        </td>
+                        <td
+                          className={`text-right font-mono-data font-bold ${
+                            ct.isCurrent
+                              ? "text-[#525046]"
+                              : ct.monthlyDiffVsCurrent > 0
+                              ? "text-[#135e28]"
+                              : "text-[#990000]"
+                          }`}
+                        >
+                          {ct.isCurrent
+                            ? "—"
+                            : `${ct.monthlyDiffVsCurrent >= 0 ? "+" : ""}${fmtMoney(
+                                ct.monthlyDiffVsCurrent
+                              )}/mo`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
 

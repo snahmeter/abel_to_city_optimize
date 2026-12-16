@@ -72,6 +72,26 @@ const CONTINENT_RAW_MINES: Record<string, string[]> = {
   an: ["coal_mine", "oil_well", "uranium_mine"],
 };
 
+const CONTINENT_NAMES: Record<string, string> = {
+  na: "North America",
+  sa: "South America",
+  eu: "Europe",
+  af: "Africa",
+  as: "Asia",
+  au: "Australia",
+  an: "Antarctica",
+};
+
+const CONTINENT_RAW_LABELS: Record<string, string> = {
+  na: "Coal, Iron, Uranium",
+  sa: "Oil, Bauxite, Lead",
+  eu: "Coal, Iron, Lead",
+  af: "Oil, Bauxite, Uranium",
+  as: "Oil, Iron, Uranium",
+  au: "Coal, Bauxite, Lead",
+  an: "Coal, Oil, Uranium",
+};
+
 const CONTINENT_RAD_KEY: Record<string, string> = {
   na: "north_america",
   sa: "south_america",
@@ -262,7 +282,7 @@ const ECON_PROJECTS: EconProjectSpec[] = [
     key: "green_technologies",
     name: "Green Technologies",
     money: 50_000_000,
-    res: { food: 100000, aluminum: 10000, steel: 10000, iron: 10000 },
+    res: { food: 100000, oil: 10000, iron: 10000, aluminum: 10000 },
     prereqs: ["space_program"],
     minCities: 1,
     effect: "-25% mfg poll, -50% farm poll, +25 Subway reduction (-70), -10% resource upkeep.",
@@ -292,7 +312,7 @@ const ECON_PROJECTS: EconProjectSpec[] = [
     key: "iron_works",
     name: "Ironworks",
     money: 10_000_000,
-    res: { aluminum: 500, steel: 500, gasoline: 500, munitions: 500, uranium: 500 },
+    res: { oil: 500, coal: 500, iron: 500, bauxite: 500, lead: 500 },
     prereqs: [],
     minCities: 1,
     effect: "+36% Steel Mill output (inputs scale).",
@@ -302,7 +322,7 @@ const ECON_PROJECTS: EconProjectSpec[] = [
     key: "bauxite_works",
     name: "Bauxiteworks",
     money: 10_000_000,
-    res: { aluminum: 500, steel: 500, gasoline: 500, munitions: 500, uranium: 500 },
+    res: { oil: 500, coal: 500, iron: 500, bauxite: 500, lead: 500 },
     prereqs: [],
     minCities: 1,
     effect: "+36% Aluminum Refinery output (inputs scale).",
@@ -312,7 +332,7 @@ const ECON_PROJECTS: EconProjectSpec[] = [
     key: "arms_stockpile",
     name: "Arms Stockpile",
     money: 10_000_000,
-    res: { aluminum: 500, steel: 500, gasoline: 500, munitions: 500, uranium: 500 },
+    res: { oil: 500, coal: 500, iron: 500, bauxite: 500, lead: 500 },
     prereqs: [],
     minCities: 1,
     effect: "+20% Munitions Factory output (Lead usage unchanged).",
@@ -322,7 +342,7 @@ const ECON_PROJECTS: EconProjectSpec[] = [
     key: "emergency_gasoline_reserve",
     name: "Emergency Gasoline Reserve",
     money: 10_000_000,
-    res: { aluminum: 500, steel: 500, gasoline: 500, munitions: 500, uranium: 500 },
+    res: { oil: 500, coal: 500, iron: 500, bauxite: 500, lead: 500 },
     prereqs: [],
     minCities: 1,
     effect: "+100% Oil Refinery output (Oil usage scales).",
@@ -332,7 +352,7 @@ const ECON_PROJECTS: EconProjectSpec[] = [
     key: "uranium_enrichment_program",
     name: "Uranium Enrichment Program",
     money: 25_000_000,
-    res: { uranium: 2500, aluminum: 500, steel: 500, gasoline: 500, munitions: 500, coal: 500 },
+    res: { uranium: 2500, oil: 500, coal: 500, iron: 500, bauxite: 500, lead: 500 },
     prereqs: [],
     minCities: 1,
     effect: "Doubles Uranium Mine output (6/day base).",
@@ -342,7 +362,7 @@ const ECON_PROJECTS: EconProjectSpec[] = [
     key: "mass_irrigation",
     name: "Mass Irrigation",
     money: 10_000_000,
-    res: { food: 50000, aluminum: 500, steel: 500, gasoline: 500, munitions: 500, uranium: 500 },
+    res: { food: 50000, oil: 500, coal: 500, iron: 500, bauxite: 500, lead: 500 },
     prereqs: [],
     minCities: 1,
     effect: "+25% Farm output (Land/400 instead of Land/500).",
@@ -468,6 +488,16 @@ export interface OptimizationOutput {
     netPerSlotFull: number;
   }>;
   playbook: PlaybookGroup[];
+  continentComparison: Array<{
+    code: string;
+    name: string;
+    raws: string;
+    combinedRad: number;
+    optimalDailyNet: number;
+    dailyDiffVsCurrent: number;
+    monthlyDiffVsCurrent: number;
+    isCurrent: boolean;
+  }>;
   cities: CityResult[];
   recommendations: Array<{
     key: string;
@@ -884,8 +914,9 @@ function optimizeCityBuild(
     return b;
   };
 
-  const score = (b: BuildMap) =>
-    evaluateCity(
+  const allowedRawsSet = new Set(CONTINENT_RAW_MINES[continent] || []);
+  const score = (b: BuildMap) => {
+    const ev = evaluateCity(
       b,
       evalInfra,
       land,
@@ -896,7 +927,42 @@ function optimizeCityBuild(
       domesticPolicy,
       prices,
       taxPct
-    ).netProfit;
+    );
+    if (wartimeMode) {
+      // 1) Enforce 0% crime & 0% disease at 900 infra so population stays maxed for military rebuy
+      const popPenalty = ev.crime * 500_000 + ev.disease * 100_000;
+
+      // 2) Blockade self-sufficiency preference: modest 15% import-friction penalty on raw inputs
+      //    not produced locally in this city, so matching continent raw+manu pairs win unless
+      //    another manu has a huge profit advantage.
+      const localRawProd: Record<string, number> = {};
+      for (const [mk, spec] of Object.entries(RAW_SPECS)) {
+        const cnt = b[mk] || 0;
+        if (cnt <= 0 || !allowedRawsSet.has(mk)) continue;
+        const specBonus = spec.cap > 1 ? 1 + (0.5 * (cnt - 1)) / (spec.cap - 1) : 1;
+        localRawProd[spec.res] = (localRawProd[spec.res] || 0) + cnt * spec.baseOut * specBonus;
+      }
+      const localRawNeed: Record<string, number> = {};
+      for (const [mk, spec] of Object.entries(MFG_SPECS)) {
+        const cnt = b[mk] || 0;
+        if (cnt <= 0) continue;
+        const specBonus = 1 + (0.5 * (cnt - 1)) / 4;
+        const projMult = projects[spec.proj] ? spec.projMult : 1;
+        const inProjMult = spec.projScalesInputs ? projMult : 1;
+        for (const [inRes, inBase] of Object.entries(spec.inputs)) {
+          localRawNeed[inRes] = (localRawNeed[inRes] || 0) + cnt * inBase * specBonus * inProjMult;
+        }
+      }
+      let importFriction = 0;
+      for (const [res, need] of Object.entries(localRawNeed)) {
+        const shortfall = Math.max(0, need - (localRawProd[res] || 0));
+        importFriction += shortfall * (prices[res] || 0) * 0.15;
+      }
+
+      return ev.netProfit - popPenalty - importFriction;
+    }
+    return ev.netProfit;
+  };
 
   const slotRanks = computeSlotProfitability(continent, land, evalRadPenalty, projects, prices);
   const seed1 = makeBase();
@@ -911,6 +977,17 @@ function optimizeCityBuild(
       ["police_station", 1],
       ["hospital", 4],
       ["recycling_center", 4],
+    ] as const) {
+      const take = Math.min(rem, Math.min(qty, caps[k]));
+      seed1[k] = take;
+      rem -= take;
+    }
+  } else {
+    // Wartime seed: 1 Police + Hospitals first (cheaper upkeep per % disease than Recycling)
+    for (const [k, qty] of [
+      ["police_station", 1],
+      ["hospital", 6],
+      ["recycling_center", 2],
     ] as const) {
       const take = Math.min(rem, Math.min(qty, caps[k]));
       seed1[k] = take;
@@ -1618,9 +1695,12 @@ export function runClientOptimization(
     return { gain: 0, label: "" };
   };
 
+  const allowedRawsHere = new Set(CONTINENT_RAW_MINES[continent] || []);
   for (const p of ECON_PROJECTS) {
     if (projects[p.key]) continue;
     if (p.maxCities !== undefined && numCities > p.maxCities) continue;
+    // Skip Uranium Enrichment Program if the nation's continent cannot mine uranium
+    if (p.key === "uranium_enrichment_program" && !allowedRawsHere.has("uranium_mine")) continue;
     const eligible = p.prereqs.every((pr) => projects[pr]) && numCities >= p.minCities;
     let cost = p.money;
     for (const [r, qty] of Object.entries(p.res)) cost += qty * (prices[r] || 0);
@@ -1681,6 +1761,75 @@ export function runClientOptimization(
     return (a.paybackDays ?? 999999) - (b.paybackDays ?? 999999);
   });
 
+  // Step 5: Fast Continent Switcher Comparison (optimizes 1 representative city per infra/land bucket per continent)
+  const continentComparison: OptimizationOutput["continentComparison"] = [];
+  const evalRadGlob = Number(bundle.radiation.global || 0);
+  const currentOptTotal = cities.reduce((s, c) => s + c.optimal.netProfit, 0);
+
+  for (const contCode of Object.keys(CONTINENT_RAW_MINES)) {
+    const rKey = CONTINENT_RAD_KEY[contCode] || "global";
+    const cRad = opts.wartimeMode ? 800 : Math.round((Number(bundle.radiation[rKey] || 0) + evalRadGlob) * 10) / 10;
+    const cRadPen = opts.wartimeMode ? 0.8 : Math.min(1, cRad / 1000);
+
+    let contNet = 0;
+    if (contCode === continent) {
+      contNet = currentOptTotal;
+    } else {
+      const bucketCache = new Map<string, BuildMap>();
+      for (const c of cities) {
+        if (c.skippedLowInfra) {
+          contNet += c.current.netProfit;
+          continue;
+        }
+        const evalInf = opts.wartimeMode ? Math.min(c.infrastructure, 900) : c.infrastructure;
+        const bKey = `${c.slots}_${Math.round(c.land / 500) * 500}`;
+        let optB = bucketCache.get(bKey);
+        if (!optB) {
+          optB = optimizeCityBuild(
+            c.optimalBuild,
+            c.infrastructure,
+            c.land,
+            c.ageDays,
+            contCode,
+            cRadPen,
+            projects,
+            domesticPolicy,
+            prices,
+            mmr,
+            opts.taxPct,
+            opts.wartimeMode
+          );
+          bucketCache.set(bKey, optB);
+        }
+        contNet += evaluateCity(
+          optB,
+          evalInf,
+          c.land,
+          c.ageDays,
+          contCode,
+          cRadPen,
+          projects,
+          domesticPolicy,
+          prices,
+          opts.taxPct
+        ).netProfit;
+      }
+    }
+
+    const diffDay = Math.round(contNet - currentOptTotal);
+    continentComparison.push({
+      code: contCode.toUpperCase(),
+      name: CONTINENT_NAMES[contCode] || contCode.toUpperCase(),
+      raws: CONTINENT_RAW_LABELS[contCode] || "",
+      combinedRad: cRad,
+      optimalDailyNet: Math.round(contNet),
+      dailyDiffVsCurrent: diffDay,
+      monthlyDiffVsCurrent: diffDay * 30,
+      isCurrent: contCode === continent,
+    });
+  }
+  continentComparison.sort((a, b) => b.optimalDailyNet - a.optimalDailyNet);
+
   return {
     nation: {
       id: Number(n.id),
@@ -1715,8 +1864,227 @@ export function runClientOptimization(
     },
     slotProfitability,
     playbook,
+    continentComparison,
     cities,
     recommendations: recs,
+  };
+}
+
+export interface TierAuditRow {
+  nationId: number;
+  nationName: string;
+  leaderName: string;
+  continent: string;
+  numCities: number;
+  avgInfra: number;
+  avgLand: number;
+  avgMmr: string;
+  currentDailyNet: number;
+  approxOptDailyNet: number;
+  dailyLoss: number;
+  efficiencyPct: number;
+  unpoweredCities: number;
+  damagedCities: number;
+  avgCommerce: number;
+  maxCommerce: number;
+  flags: string[];
+}
+
+export interface TierAuditOutput {
+  elapsedMs: number;
+  nationsCount: number;
+  avgEfficiencyPct: number;
+  under90Count: number;
+  totalDailyLoss: number;
+  rows: TierAuditRow[];
+}
+
+export function runTierAudit(
+  nations: RawNation[],
+  bundle: FetchedPnWBundle,
+  opts: {
+    priceMode: "today" | "avg90";
+    taxPct: number;
+    skipLowInfra: boolean;
+  }
+): TierAuditOutput {
+  const t0 = performance.now();
+  const prices = opts.priceMode === "avg90" ? bundle.avg90Prices : bundle.todayPrices;
+  const nowMs = Date.now();
+  const rows: TierAuditRow[] = [];
+  const seenIds = new Set<number>();
+
+  for (const n of nations) {
+    const nid = Number(n.id);
+    if (seenIds.has(nid)) continue;
+    seenIds.add(nid);
+    const continent = (n.continent || "eu").toLowerCase();
+    const domesticPolicy = (n.domestic_policy || "").toUpperCase();
+    const projects: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(n)) {
+      if (typeof v === "boolean") projects[k] = v;
+    }
+
+    const radKey = CONTINENT_RAD_KEY[continent] || "global";
+    const radVal = Number(bundle.radiation[radKey] || 0) + Number(bundle.radiation.global || 0);
+    const radPenalty = Math.min(1, radVal / 1000);
+
+    const rawCities = n.cities || [];
+    if (rawCities.length === 0) continue;
+
+    let currentNet = 0;
+    let approxOptNet = 0;
+    let unpoweredCount = 0;
+    let damagedCount = 0;
+    let sumInfra = 0;
+    let sumLand = 0;
+    let sumComm = 0;
+    let maxComm = 100;
+    let sumB = 0;
+    let sumF = 0;
+    let sumH = 0;
+    let sumD = 0;
+
+    // Cache representative optimal build per (slots, landBucket500, mmr) within this nation
+    const bucketCache = new Map<string, BuildMap>();
+
+    for (const c of rawCities) {
+      const infra = Number(c.infrastructure || 0);
+      const land = Number(c.land || 0);
+      const slots = Math.floor(infra / 50);
+      const dtMs = Date.parse((c.date || "2025-01-01").slice(0, 10));
+      const ageDays = Number.isNaN(dtMs) ? 365 : Math.max(1, Math.floor((nowMs - dtMs) / 86400000));
+
+      const curBuild: BuildMap = {};
+      let impTotal = 0;
+      for (const k of ALL_BUILD_KEYS) {
+        const v = Number((c as any)[k] || 0);
+        curBuild[k] = v;
+        impTotal += v;
+      }
+
+      const b = Math.min(5, curBuild.barracks || 0);
+      const f = Math.min(5, curBuild.factory || 0);
+      const h = Math.min(5, curBuild.hangar || 0);
+      const d = Math.min(3, curBuild.drydock || 0);
+      sumB += b;
+      sumF += f;
+      sumH += h;
+      sumD += d;
+      sumInfra += infra;
+      sumLand += land;
+
+      const curEval = evaluateCity(
+        curBuild,
+        infra,
+        land,
+        ageDays,
+        continent,
+        radPenalty,
+        projects,
+        domesticPolicy,
+        prices,
+        opts.taxPct
+      );
+      currentNet += curEval.netProfit;
+      sumComm += curEval.commerce;
+      maxComm = curEval.maxCommerce;
+      if (!curEval.powered) unpoweredCount += 1;
+
+      const pwr = optimalPowerForInfra(infra);
+      const minNeeded = b + f + h + d + pwr.nuclear_power + pwr.wind_power;
+      const isDamaged = impTotal > slots || slots < minNeeded;
+      if (isDamaged) damagedCount += 1;
+
+      if (opts.skipLowInfra && isDamaged) {
+        approxOptNet += curEval.netProfit;
+        continue;
+      }
+
+      const landBucket = Math.round(land / 500) * 500;
+      const bucketKey = `${slots}_${landBucket}_${b}${f}${h}${d}`;
+      let optBuild = bucketCache.get(bucketKey);
+      if (!optBuild) {
+        optBuild = optimizeCityBuild(
+          curBuild,
+          infra,
+          land,
+          ageDays,
+          continent,
+          radPenalty,
+          projects,
+          domesticPolicy,
+          prices,
+          [b, f, h, d],
+          opts.taxPct,
+          false
+        );
+        bucketCache.set(bucketKey, optBuild);
+      }
+
+      const optEval = evaluateCity(
+        optBuild,
+        infra,
+        land,
+        ageDays,
+        continent,
+        radPenalty,
+        projects,
+        domesticPolicy,
+        prices,
+        opts.taxPct
+      );
+      approxOptNet += Math.max(curEval.netProfit, optEval.netProfit);
+    }
+
+    const cnt = rawCities.length;
+    const avgComm = Math.round(sumComm / cnt);
+    const dailyLoss = Math.max(0, approxOptNet - currentNet);
+    const effPct =
+      approxOptNet > 0
+        ? Math.max(0, Math.min(100, Math.round((currentNet / approxOptNet) * 1000) / 10))
+        : 100;
+
+    const flags: string[] = [];
+    if (unpoweredCount > 0) flags.push(`${unpoweredCount} Unpowered`);
+    if (avgComm < maxComm - 8) flags.push(`Low Comm (${avgComm}%/${maxComm}%)`);
+    if (damagedCount > 0) flags.push(`${damagedCount} Low-Infra`);
+
+    rows.push({
+      nationId: Number(n.id),
+      nationName: n.nation_name,
+      leaderName: n.leader_name,
+      continent: continent.toUpperCase(),
+      numCities: Number(n.num_cities || cnt),
+      avgInfra: Math.round(sumInfra / cnt),
+      avgLand: Math.round(sumLand / cnt),
+      avgMmr: `${Math.round(sumB / cnt)}${Math.round(sumF / cnt)}${Math.round(sumH / cnt)}${Math.round(sumD / cnt)}`,
+      currentDailyNet: Math.round(currentNet),
+      approxOptDailyNet: Math.round(approxOptNet),
+      dailyLoss: Math.round(dailyLoss),
+      efficiencyPct: effPct,
+      unpoweredCities: unpoweredCount,
+      damagedCities: damagedCount,
+      avgCommerce: avgComm,
+      maxCommerce: maxComm,
+      flags,
+    });
+  }
+
+  rows.sort((a, b) => a.efficiencyPct - b.efficiencyPct || b.dailyLoss - a.dailyLoss);
+  const elapsedMs = Math.round(performance.now() - t0);
+  const avgEff =
+    rows.length > 0
+      ? Math.round((rows.reduce((s, r) => s + r.efficiencyPct, 0) / rows.length) * 10) / 10
+      : 0;
+
+  return {
+    elapsedMs,
+    nationsCount: rows.length,
+    avgEfficiencyPct: avgEff,
+    under90Count: rows.filter((r) => r.efficiencyPct < 90).length,
+    totalDailyLoss: rows.reduce((s, r) => s + r.dailyLoss, 0),
+    rows,
   };
 }
 

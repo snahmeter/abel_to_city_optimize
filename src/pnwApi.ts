@@ -45,6 +45,9 @@ export interface RawNation {
   population: number;
   domestic_policy: string;
   war_policy: string;
+  alliance_id: string;
+  alliance_position: string;
+  vacation_mode_turns: number;
   alliance: { name: string; acronym: string } | null;
   iron_works: boolean;
   bauxite_works: boolean;
@@ -128,7 +131,7 @@ async function gqlPost(apiKey: string, query: string): Promise<any> {
 
 const NATION_FIELDS = `
   id nation_name leader_name continent color num_cities score population
-  domestic_policy war_policy
+  domestic_policy war_policy alliance_id alliance_position vacation_mode_turns
   alliance { name acronym }
   iron_works bauxite_works arms_stockpile emergency_gasoline_reserve
   mass_irrigation international_trade_center center_for_civil_engineering
@@ -214,4 +217,70 @@ export async function fetchPnWBundle(
     priceDaysCount: tpRows.length,
     latestPriceDate: latest.date || "",
   };
+}
+
+export async function fetchAllAllianceNations(
+  apiKey: string,
+  allianceId: number,
+  onProgress?: (loaded: RawNation[], totalEstimate: number) => void
+): Promise<RawNation[]> {
+  if (!allianceId || allianceId <= 0) {
+    throw new Error("Your nation is not in an alliance.");
+  }
+
+  const pageSize = 15;
+  const buildPageQuery = (page: number) => `
+  {
+    nations(
+      alliance_id: [${Math.floor(allianceId)}],
+      vmode: false,
+      first: ${pageSize},
+      page: ${page},
+      orderBy: [{ column: CITIES, order: DESC }]
+    ) {
+      paginatorInfo { lastPage total }
+      data {
+        ${NATION_FIELDS}
+      }
+    }
+  }
+  `;
+
+  const filterActive = (list: RawNation[]) =>
+    list.filter(
+      (n) =>
+        Number(n.vacation_mode_turns || 0) === 0 &&
+        String(n.alliance_position || "").toUpperCase() !== "APPLICANT"
+    );
+
+  // Page 1 first to discover lastPage & total
+  const p1Data = await gqlPost(apiKey, buildPageQuery(1));
+  const p1Node = p1Data?.nations || {};
+  const lastPage = Math.min(25, Number(p1Node?.paginatorInfo?.lastPage || 1));
+  const totalEst = Number(p1Node?.paginatorInfo?.total || 0);
+  // Deduplicate by nation ID (PnW pagination can repeat nations across page boundaries on tie sorts)
+  const byId = new Map<string, RawNation>();
+  for (const n of filterActive(p1Node?.data || [])) byId.set(String(n.id), n);
+  if (onProgress) onProgress(Array.from(byId.values()), totalEst);
+
+  if (lastPage <= 1) return Array.from(byId.values());
+
+  // Fetch remaining pages in parallel with concurrency limit 6
+  const pages = Array.from({ length: lastPage - 1 }, (_, i) => i + 2);
+  const concurrency = 6;
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < pages.length) {
+      const page = pages[cursor++];
+      const data = await gqlPost(apiKey, buildPageQuery(page));
+      for (const n of filterActive(data?.nations?.data || [])) {
+        byId.set(String(n.id), n);
+      }
+      if (onProgress) onProgress(Array.from(byId.values()), totalEst);
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, pages.length) }, () => worker()));
+  return Array.from(byId.values());
 }
