@@ -1112,44 +1112,86 @@ export default function App() {
               </div>
             </div>
 
-            {/* Slot Profitability + Project ROI */}
+            {/* Continent Comparison + Project ROI */}
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
               <div className="old-panel lg:col-span-5">
-                <div className="old-panel-header">
-                  SLOT PROFITABILITY ({data.nation.continent} ·{" "}
-                  {data.params.priceMode === "avg90" ? "90D AVG" : "TODAY"})
+                <div className="old-panel-header flex flex-wrap items-center justify-between gap-1">
+                  <span>
+                    CONTINENT COMPARISON ({data.params.priceMode === "avg90" ? "90D AVG" : "TODAY"}
+                    {data.params.wartimeMode ? " · WAR" : ""})
+                  </span>
                 </div>
                 <div className="p-2 overflow-x-auto">
                   <table className="old-table">
                     <thead>
                       <tr>
-                        <th className="text-left">Building</th>
-                        <th className="text-center">Type</th>
-                        <th className="text-right">Max</th>
-                        <th className="text-right">Poll</th>
-                        <th className="text-right">Net $/Slot (Full)</th>
+                        <th className="text-left">Continent</th>
+                        <th className="text-left">Raws</th>
+                        <th className="text-right">Rad</th>
+                        <th className="text-right">Optimal/d</th>
+                        <th className="text-right">Diff/d</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {data.slotProfitability.map((r) => (
-                        <tr key={r.key}>
-                          <td className="font-bold">{r.label}</td>
-                          <td className="text-center font-mono-data text-[10px]">{r.category}</td>
-                          <td className="text-right font-mono-data">{r.cap}</td>
-                          <td className="text-right font-mono-data text-[#525046]">
-                            +{r.pollPerSlot}
+                      {data.continentComparison.map((ct) => (
+                        <tr key={ct.code} className={ct.isCurrent ? "!bg-[#d7e5f2]" : ""}>
+                          <td className="font-bold whitespace-nowrap">
+                            {ct.name}
+                            {ct.isCurrent && (
+                              <span className="ml-1 bg-[#1e2d3d] px-1 py-0.5 font-mono-data text-[8px] text-white">
+                                NOW
+                              </span>
+                            )}
+                          </td>
+                          <td className="font-mono-data text-[10px]">
+                            {ct.rawItems.map((ri, idx) => (
+                              <span key={ri.label}>
+                                {idx > 0 ? ", " : ""}
+                                <span
+                                  title={`${ri.label}: ~${fmtMoney(ri.netPerSlot)}/slot (pollution-adjusted)`}
+                                  className={
+                                    ri.status === "better"
+                                      ? "font-bold text-[#135e28]"
+                                      : ri.status === "worse"
+                                      ? "text-[#990000]"
+                                      : "text-[#3b3a33]"
+                                  }
+                                >
+                                  {ri.label}
+                                </span>
+                              </span>
+                            ))}
+                          </td>
+                          <td className="text-right font-mono-data text-[10px]">
+                            {ct.combinedRad}
+                          </td>
+                          <td className="text-right font-mono-data font-bold whitespace-nowrap">
+                            {fmtMoney(ct.optimalDailyNet)}
                           </td>
                           <td
-                            className={`text-right font-mono-data font-bold ${
-                              r.netPerSlotFull >= 0 ? "text-[#135e28]" : "text-[#990000]"
+                            className={`text-right font-mono-data font-bold whitespace-nowrap ${
+                              ct.isCurrent
+                                ? "text-[#525046]"
+                                : ct.dailyDiffVsCurrent > 0
+                                ? "text-[#135e28]"
+                                : "text-[#990000]"
                             }`}
                           >
-                            {fmtMoney(r.netPerSlotFull)}/d
+                            {ct.isCurrent
+                              ? "—"
+                              : `${ct.dailyDiffVsCurrent >= 0 ? "+" : ""}${fmtMoney(
+                                  ct.dailyDiffVsCurrent
+                                )}`}
                           </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
+                  <div className="mt-1.5 font-mono-data text-[9px] text-[#525046]">
+                    Raws vs. current best:{" "}
+                    <span className="font-bold text-[#135e28]">green = better</span> ·{" "}
+                    <span className="text-[#990000]">red = worse</span> · neutral = same raw
+                  </div>
                 </div>
               </div>
 
@@ -1209,83 +1251,6 @@ export default function App() {
                     </tbody>
                   </table>
                 </div>
-              </div>
-            </div>
-
-            {/* Continent Switcher Comparison Table */}
-            <div className="old-panel">
-              <div className="old-panel-header flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  CONTINENT COMPARISON — OPTIMAL DAILY NET BY CONTINENT (
-                  {data.params.priceMode === "avg90" ? "90D AVG" : "TODAY"}
-                  {data.params.wartimeMode ? " · WARTIME MODE" : ""})
-                </span>
-                <span className="font-mono-data text-[10px] font-normal text-[#d6e0ea]">
-                  USES EACH CONTINENT&apos;S RAW RESOURCES &amp; LIVE RADIATION
-                </span>
-              </div>
-              <div className="p-2 overflow-x-auto">
-                <table className="old-table">
-                  <thead>
-                    <tr>
-                      <th className="text-left">Continent</th>
-                      <th className="text-left">Raw Resources</th>
-                      <th className="text-right">Combined Rad</th>
-                      <th className="text-right">Optimal Daily Net</th>
-                      <th className="text-right">Diff vs. Current</th>
-                      <th className="text-right">30-Day Diff</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.continentComparison.map((ct) => (
-                      <tr key={ct.code} className={ct.isCurrent ? "!bg-[#d7e5f2]" : ""}>
-                        <td className="font-bold">
-                          {ct.name}
-                          {ct.isCurrent && (
-                            <span className="ml-1.5 bg-[#1e2d3d] px-1 py-0.5 font-mono-data text-[9px] text-white">
-                              CURRENT
-                            </span>
-                          )}
-                        </td>
-                        <td className="font-mono-data text-[10px] text-[#3b3a33]">{ct.raws}</td>
-                        <td className="text-right font-mono-data">{ct.combinedRad}</td>
-                        <td className="text-right font-mono-data font-bold">
-                          {fmtMoney(ct.optimalDailyNet)}/d
-                        </td>
-                        <td
-                          className={`text-right font-mono-data font-bold ${
-                            ct.isCurrent
-                              ? "text-[#525046]"
-                              : ct.dailyDiffVsCurrent > 0
-                              ? "text-[#135e28]"
-                              : "text-[#990000]"
-                          }`}
-                        >
-                          {ct.isCurrent
-                            ? "—"
-                            : `${ct.dailyDiffVsCurrent >= 0 ? "+" : ""}${fmtMoney(
-                                ct.dailyDiffVsCurrent
-                              )}/d`}
-                        </td>
-                        <td
-                          className={`text-right font-mono-data font-bold ${
-                            ct.isCurrent
-                              ? "text-[#525046]"
-                              : ct.monthlyDiffVsCurrent > 0
-                              ? "text-[#135e28]"
-                              : "text-[#990000]"
-                          }`}
-                        >
-                          {ct.isCurrent
-                            ? "—"
-                            : `${ct.monthlyDiffVsCurrent >= 0 ? "+" : ""}${fmtMoney(
-                                ct.monthlyDiffVsCurrent
-                              )}/mo`}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
               </div>
             </div>
 

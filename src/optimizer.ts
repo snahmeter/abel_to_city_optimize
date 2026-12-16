@@ -492,6 +492,11 @@ export interface OptimizationOutput {
     code: string;
     name: string;
     raws: string;
+    rawItems: Array<{
+      label: string;
+      status: "same" | "better" | "worse";
+      netPerSlot: number;
+    }>;
     combinedRad: number;
     optimalDailyNet: number;
     dailyDiffVsCurrent: number;
@@ -1613,12 +1618,17 @@ export function runClientOptimization(
       note: `Incremental cost & gain of +250 infra (+5 slots) above max across all ${cities.length} cities.`,
     });
 
-    // 3) Add +1,000 / +2,000 / +3,000 Land to every city
+    // 3) Add +1,000 / +2,000 / +3,000 Land to every city (re-optimizing builds so farming shifts are captured)
+    const baseMaxFarms = cities.reduce((m, c) => Math.max(m, c.optimalBuild.farm || 0), 0);
     for (const deltaLand of [1000, 2000, 3000]) {
       let landCostTotal = 0;
       let landGainTotal = 0;
+      let maxFarmsAfter = 0;
+      const landBucketCache = new Map<string, BuildMap>();
+
       for (const c of cities) {
         landCostTotal += landPurchaseCost(c.land, c.land + deltaLand, projects);
+        const newLand = c.land + deltaLand;
         const before = evaluateCity(
           c.optimalBuild,
           c.infrastructure,
@@ -1631,10 +1641,35 @@ export function runClientOptimization(
           prices,
           opts.taxPct
         ).netProfit;
-        const after = evaluateCity(
+
+        let afterBuild = c.optimalBuild;
+        if (!c.skippedLowInfra) {
+          const bKey = `${c.slots}_${Math.round(newLand / 500) * 500}`;
+          let cached = landBucketCache.get(bKey);
+          if (!cached) {
+            cached = optimizeCityBuild(
+              c.optimalBuild,
+              c.infrastructure,
+              newLand,
+              c.ageDays,
+              continent,
+              radPenalty,
+              projects,
+              domesticPolicy,
+              prices,
+              mmr,
+              opts.taxPct,
+              false
+            );
+            landBucketCache.set(bKey, cached);
+          }
+          afterBuild = cached;
+        }
+
+        const afterSame = evaluateCity(
           c.optimalBuild,
           c.infrastructure,
-          c.land + deltaLand,
+          newLand,
           c.ageDays,
           continent,
           radPenalty,
@@ -1643,8 +1678,33 @@ export function runClientOptimization(
           prices,
           opts.taxPct
         ).netProfit;
-        landGainTotal += Math.max(0, after - before);
+        const afterOpt = evaluateCity(
+          afterBuild,
+          c.infrastructure,
+          newLand,
+          c.ageDays,
+          continent,
+          radPenalty,
+          projects,
+          domesticPolicy,
+          prices,
+          opts.taxPct
+        ).netProfit;
+
+        const bestAfter = Math.max(afterSame, afterOpt);
+        if (afterOpt >= afterSame) {
+          maxFarmsAfter = Math.max(maxFarmsAfter, afterBuild.farm || 0);
+        } else {
+          maxFarmsAfter = Math.max(maxFarmsAfter, c.optimalBuild.farm || 0);
+        }
+        landGainTotal += Math.max(0, bestAfter - before);
       }
+
+      const farmNote =
+        maxFarmsAfter > baseMaxFarms
+          ? `Re-optimized builds (switches up to ${maxFarmsAfter} farms/city) + lower disease across ${cities.length} cities.`
+          : `Re-optimized builds across ${cities.length} cities (land still below farm breakeven; gain is mainly lower disease).`;
+
       recs.push({
         key: `land_plus_${deltaLand}`,
         name: `Add +${deltaLand.toLocaleString()} Land to Every City`,
@@ -1653,47 +1713,72 @@ export function runClientOptimization(
         dailyGain: Math.round(landGainTotal),
         paybackDays: landGainTotal > 0 ? Math.round((landCostTotal / landGainTotal) * 10) / 10 : null,
         eligible: true,
-        note: `Lowers disease & boosts farm output across all ${cities.length} cities (evaluated on current optimal build).`,
+        note: farmNote,
       });
     }
   }
 
-  // Closed-form potential daily gain per city if a nation doesn't currently run that resource building
-  const potentialResourceGain = (projKey: string): { gain: number; label: string } => {
-    const allowedRaws = new Set(CONTINENT_RAW_MINES[continent] || []);
-    if (projKey === "iron_works") {
-      // 5 Steel Mills @ 1.5x spec: +36% output & inputs
-      const deltaOut = 5 * 9 * 1.5 * 0.36 * (prices.steel || 0);
-      const deltaIn = 5 * 3 * 1.5 * 0.36 * ((prices.iron || 0) + (prices.coal || 0));
-      return { gain: Math.max(0, (deltaOut - deltaIn) * numCities * taxMult), label: "if 5 Steel Mills/city" };
+  // Peacetime optimal baseline for fair apples-to-apples Project ROI (re-optimized builds)
+  const basePeaceBuilds: BuildMap[] = [];
+  let basePeaceTotal = 0;
+  if (!opts.wartimeMode) {
+    for (const c of cities) {
+      basePeaceBuilds.push(c.optimalBuild);
+      basePeaceTotal += c.optimal.netProfit;
     }
-    if (projKey === "bauxite_works") {
-      const deltaOut = 5 * 9 * 1.5 * 0.36 * (prices.aluminum || 0);
-      const deltaIn = 5 * 3 * 1.5 * 0.36 * (prices.bauxite || 0);
-      return { gain: Math.max(0, (deltaOut - deltaIn) * numCities * taxMult), label: "if 5 Alu Refs/city" };
+  } else {
+    const peaceCache = new Map<string, BuildMap>();
+    for (const c of cities) {
+      if (c.skippedLowInfra) {
+        basePeaceBuilds.push(c.currentBuild);
+        basePeaceTotal += evaluateCity(
+          c.currentBuild,
+          c.infrastructure,
+          c.land,
+          c.ageDays,
+          continent,
+          radPenalty,
+          projects,
+          domesticPolicy,
+          prices,
+          opts.taxPct
+        ).netProfit;
+      } else {
+        const bKey = `${c.slots}_${Math.round(c.land / 500) * 500}`;
+        let cached = peaceCache.get(bKey);
+        if (!cached) {
+          cached = optimizeCityBuild(
+            c.optimalBuild,
+            c.infrastructure,
+            c.land,
+            c.ageDays,
+            continent,
+            radPenalty,
+            projects,
+            domesticPolicy,
+            prices,
+            mmr,
+            opts.taxPct,
+            false
+          );
+          peaceCache.set(bKey, cached);
+        }
+        basePeaceBuilds.push(cached);
+        basePeaceTotal += evaluateCity(
+          cached,
+          c.infrastructure,
+          c.land,
+          c.ageDays,
+          continent,
+          radPenalty,
+          projects,
+          domesticPolicy,
+          prices,
+          opts.taxPct
+        ).netProfit;
+      }
     }
-    if (projKey === "arms_stockpile") {
-      // +20% munitions output, Lead unchanged!
-      const deltaOut = 5 * 18 * 1.5 * 0.2 * (prices.munitions || 0);
-      return { gain: Math.max(0, deltaOut * numCities * taxMult), label: "if 5 Mun Facs/city" };
-    }
-    if (projKey === "emergency_gasoline_reserve") {
-      const deltaOut = 5 * 6 * 1.5 * 1.0 * (prices.gasoline || 0);
-      const deltaIn = 5 * 3 * 1.5 * 1.0 * (prices.oil || 0);
-      return { gain: Math.max(0, (deltaOut - deltaIn) * numCities * taxMult), label: "if 5 Oil Refs/city" };
-    }
-    if (projKey === "uranium_enrichment_program") {
-      if (!allowedRaws.has("uranium_mine")) return { gain: 0, label: "not on your continent" };
-      const deltaOut = 5 * 3 * 1.5 * (prices.uranium || 0);
-      return { gain: Math.max(0, deltaOut * numCities * taxMult), label: "if 5 Uran Mines/city" };
-    }
-    if (projKey === "mass_irrigation") {
-      const effRad = radPenalty * (projects.fallout_shelter ? 0.85 : 1);
-      const deltaPerFarm = avgLand * (1 / 400 - 1 / 500) * 12 * 1.5 * Math.max(0, 1 - effRad) * (prices.food || 74);
-      return { gain: Math.max(0, deltaPerFarm * 5 * numCities * taxMult), label: "if 5 Farms/city" };
-    }
-    return { gain: 0, label: "" };
-  };
+  }
 
   const allowedRawsHere = new Set(CONTINENT_RAW_MINES[continent] || []);
   for (const p of ECON_PROJECTS) {
@@ -1708,17 +1793,56 @@ export function runClientOptimization(
     cost *= 1 - policyDiscountPct(projects);
 
     let dailyGain = 0;
-    let isPotentialGain = false;
     let note = p.effect;
 
     if (p.flatDailyGain) {
       dailyGain = p.flatDailyGain;
     } else if (p.simulatable) {
       const simProj = { ...projects, [p.key]: true };
+      const projBucketCache = new Map<string, BuildMap>();
       let simTotal = 0;
-      for (const c of cities) {
-        simTotal += evaluateCity(
-          c.currentBuild,
+
+      for (let i = 0; i < cities.length; i++) {
+        const c = cities[i];
+        const baseB = basePeaceBuilds[i];
+        if (c.skippedLowInfra) {
+          simTotal += evaluateCity(
+            c.currentBuild,
+            c.infrastructure,
+            c.land,
+            c.ageDays,
+            continent,
+            radPenalty,
+            simProj,
+            domesticPolicy,
+            prices,
+            opts.taxPct
+          ).netProfit;
+          continue;
+        }
+
+        const bKey = `${c.slots}_${Math.round(c.land / 500) * 500}`;
+        let optWithProj = projBucketCache.get(bKey);
+        if (!optWithProj) {
+          optWithProj = optimizeCityBuild(
+            baseB,
+            c.infrastructure,
+            c.land,
+            c.ageDays,
+            continent,
+            radPenalty,
+            simProj,
+            domesticPolicy,
+            prices,
+            mmr,
+            opts.taxPct,
+            false
+          );
+          projBucketCache.set(bKey, optWithProj);
+        }
+
+        const withSame = evaluateCity(
+          baseB,
           c.infrastructure,
           c.land,
           c.ageDays,
@@ -1729,17 +1853,26 @@ export function runClientOptimization(
           prices,
           opts.taxPct
         ).netProfit;
+        const withOpt = evaluateCity(
+          optWithProj,
+          c.infrastructure,
+          c.land,
+          c.ageDays,
+          continent,
+          radPenalty,
+          simProj,
+          domesticPolicy,
+          prices,
+          opts.taxPct
+        ).netProfit;
+        simTotal += Math.max(withSame, withOpt);
       }
-      dailyGain = Math.max(0, simTotal - currentTotalNet);
 
-      // If nation doesn't currently run that resource building, show fast O(1) potential ROI
-      if (dailyGain <= 0) {
-        const pot = potentialResourceGain(p.key);
-        if (pot.gain > 0) {
-          dailyGain = pot.gain;
-          isPotentialGain = true;
-          note = `${p.effect} (Potential ROI ${pot.label})`;
-        }
+      dailyGain = Math.max(0, simTotal - basePeaceTotal);
+      if (dailyGain > 0) {
+        note = `${p.effect} (Re-optimized build ROI)`;
+      } else {
+        note = `${p.effect} (No net gain after re-optimizing at current prices/land)`;
       }
     }
 
@@ -1749,7 +1882,6 @@ export function runClientOptimization(
       category: "PROJECT",
       cost: Math.round(cost),
       dailyGain: Math.round(dailyGain),
-      isPotentialGain,
       paybackDays: dailyGain > 0 ? Math.round((cost / dailyGain) * 10) / 10 : null,
       eligible,
       note,
@@ -1765,6 +1897,29 @@ export function runClientOptimization(
   const continentComparison: OptimizationOutput["continentComparison"] = [];
   const evalRadGlob = Number(bundle.radiation.global || 0);
   const currentOptTotal = cities.reduce((s, c) => s + c.optimal.netProfit, 0);
+
+  const RAW_SHORT_NAME: Record<string, string> = {
+    coal_mine: "Coal",
+    oil_well: "Oil",
+    uranium_mine: "Uranium",
+    iron_mine: "Iron",
+    bauxite_mine: "Bauxite",
+    lead_mine: "Lead",
+  };
+  const hasGtHere = Boolean(projects.green_technologies);
+  const hasUepHere = Boolean(projects.uranium_enrichment_program);
+  const recRedHere = projects.recycling_initiative ? 75 : 70;
+  const rawAdjNet = (mk: string): number => {
+    const spec = RAW_SPECS[mk];
+    if (!spec) return 0;
+    const baseOut = mk === "uranium_mine" && hasUepHere ? spec.baseOut * 2 : spec.baseOut;
+    const rawNet = baseOut * 1.5 * (prices[spec.res] || 0) - spec.upkeep * (hasGtHere ? 0.9 : 1);
+    const cleanSlots = spec.poll / recRedHere;
+    return Math.round((rawNet - cleanSlots * 2500) / (1 + cleanSlots));
+  };
+  const currentContRawList = CONTINENT_RAW_MINES[continent] || [];
+  const currentContRawSet = new Set(currentContRawList);
+  const bestCurrentRawNet = Math.max(...currentContRawList.map(rawAdjNet), 0);
 
   for (const contCode of Object.keys(CONTINENT_RAW_MINES)) {
     const rKey = CONTINENT_RAD_KEY[contCode] || "global";
@@ -1817,10 +1972,24 @@ export function runClientOptimization(
     }
 
     const diffDay = Math.round(contNet - currentOptTotal);
+    const rawItems = (CONTINENT_RAW_MINES[contCode] || []).map((mk) => {
+      const net = rawAdjNet(mk);
+      let status: "same" | "better" | "worse" = "same";
+      if (contCode !== continent && !currentContRawSet.has(mk)) {
+        status = net > bestCurrentRawNet ? "better" : "worse";
+      }
+      return {
+        label: RAW_SHORT_NAME[mk] || mk,
+        status,
+        netPerSlot: net,
+      };
+    });
+
     continentComparison.push({
       code: contCode.toUpperCase(),
       name: CONTINENT_NAMES[contCode] || contCode.toUpperCase(),
       raws: CONTINENT_RAW_LABELS[contCode] || "",
+      rawItems,
       combinedRad: cRad,
       optimalDailyNet: Math.round(contNet),
       dailyDiffVsCurrent: diffDay,
