@@ -196,6 +196,37 @@ const POWER_UPKEEP: Record<string, number> = {
   wind_power: 500,
 };
 
+// Verified live 2026 building construction costs (demolition refunds 50% cash + 75% steel/aluminum)
+const BUILDING_COSTS: Record<string, { money: number; steel?: number; aluminum?: number }> = {
+  coal_power: { money: 5000 },
+  oil_power: { money: 7000 },
+  nuclear_power: { money: 500000, steel: 100 },
+  wind_power: { money: 30000, aluminum: 25 },
+  coal_mine: { money: 1000 },
+  oil_well: { money: 1500 },
+  uranium_mine: { money: 25000 },
+  iron_mine: { money: 9500 },
+  bauxite_mine: { money: 9500 },
+  lead_mine: { money: 7500 },
+  farm: { money: 1000 },
+  oil_refinery: { money: 45000 },
+  steel_mill: { money: 45000 },
+  aluminum_refinery: { money: 30000 },
+  munitions_factory: { money: 35000 },
+  police_station: { money: 75000, steel: 20 },
+  hospital: { money: 100000, aluminum: 25 },
+  recycling_center: { money: 125000 },
+  subway: { money: 250000, steel: 50, aluminum: 25 },
+  supermarket: { money: 5000 },
+  bank: { money: 15000, steel: 5, aluminum: 10 },
+  shopping_mall: { money: 45000, steel: 20, aluminum: 25 },
+  stadium: { money: 100000, steel: 40, aluminum: 50 },
+  barracks: { money: 3000 },
+  factory: { money: 15000, aluminum: 5 },
+  hangar: { money: 100000, steel: 10 },
+  drydock: { money: 250000, aluminum: 20 },
+};
+
 interface EconProjectSpec {
   key: string;
   name: string;
@@ -474,6 +505,11 @@ export interface OptimizationOutput {
     optimalDailyNet: number;
     dailyGain: number;
     monthlyGain: number;
+    switchCost: number;
+    switchCash: number;
+    switchSteel: number;
+    switchAlu: number;
+    switchPaybackDays: number | null;
     citiesNeedingChanges: number;
     unpoweredCities: number;
     skippedLowInfraCities: number;
@@ -2125,6 +2161,40 @@ export function runClientOptimization(
   }
   continentComparison.sort((a, b) => b.optimalDailyNet - a.optimalDailyNet);
 
+  // Net build switch cost across all non-skipped cities (demolition refunds 50% cash + 75% steel/aluminum)
+  let switchCash = 0;
+  let switchSteel = 0;
+  let switchAlu = 0;
+  for (const c of cities) {
+    if (c.skippedLowInfra) continue;
+    for (const k of ALL_BUILD_KEYS) {
+      const delta = (c.optimalBuild[k] || 0) - (c.currentBuild[k] || 0);
+      if (delta === 0) continue;
+      const spec = BUILDING_COSTS[k];
+      if (!spec) continue;
+      if (delta > 0) {
+        switchCash += delta * spec.money;
+        switchSteel += delta * (spec.steel || 0);
+        switchAlu += delta * (spec.aluminum || 0);
+      } else {
+        const sold = Math.abs(delta);
+        switchCash -= sold * spec.money * 0.5;
+        switchSteel -= sold * (spec.steel || 0) * 0.75;
+        switchAlu -= sold * (spec.aluminum || 0) * 0.75;
+      }
+    }
+  }
+  const switchCost = Math.round(
+    switchCash + switchSteel * (prices.steel || 0) + switchAlu * (prices.aluminum || 0)
+  );
+  const totalDailyGain = optimalTotalNet - currentTotalNet;
+  const switchPaybackDays =
+    totalDailyGain > 0
+      ? switchCost <= 0
+        ? 0
+        : Math.round((switchCost / totalDailyGain) * 10) / 10
+      : null;
+
   return {
     nation: {
       id: Number(n.id),
@@ -2150,8 +2220,13 @@ export function runClientOptimization(
     summary: {
       currentDailyNet: currentTotalNet,
       optimalDailyNet: optimalTotalNet,
-      dailyGain: optimalTotalNet - currentTotalNet,
-      monthlyGain: (optimalTotalNet - currentTotalNet) * 30,
+      dailyGain: totalDailyGain,
+      monthlyGain: totalDailyGain * 30,
+      switchCost,
+      switchCash: Math.round(switchCash),
+      switchSteel: Math.round(switchSteel * 10) / 10,
+      switchAlu: Math.round(switchAlu * 10) / 10,
+      switchPaybackDays,
       citiesNeedingChanges: cities.filter((c) => !c.skippedLowInfra && c.dailyGain > 5000).length,
       unpoweredCities: cities.filter((c) => !c.current.powered).length,
       skippedLowInfraCities: skippedCities.length,

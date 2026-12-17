@@ -1014,6 +1014,66 @@ export default function App() {
                     </tr>
                   </tbody>
                 </table>
+                <table className="old-table">
+                  <thead>
+                    <tr>
+                      <th title="Net cost of buying new improvements minus demolition refunds (50% cash, 75% Steel/Aluminum)">
+                        Net Build Switch Cost
+                      </th>
+                      <th>Net Cash</th>
+                      <th>Net Steel</th>
+                      <th>Net Aluminum</th>
+                      <th title="Days of daily gain needed to pay back the switch cost">
+                        Switch ROI (Payback)
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr className="text-center font-mono-data font-bold">
+                      <td
+                        className={
+                          data.summary.switchCost <= 0 ? "text-[#135e28]" : "text-[#1a1a18]"
+                        }
+                      >
+                        {data.summary.switchCost < 0
+                          ? `-${fmtMoney(Math.abs(data.summary.switchCost))} (Refund)`
+                          : fmtMoney(data.summary.switchCost)}
+                      </td>
+                      <td className="text-[#3b3a33]">
+                        {data.summary.switchCash < 0
+                          ? `-${fmtMoney(Math.abs(data.summary.switchCash))}`
+                          : fmtMoney(data.summary.switchCash)}
+                      </td>
+                      <td className="text-[#3b3a33]">
+                        {data.summary.switchSteel > 0
+                          ? `+${data.summary.switchSteel.toLocaleString()}`
+                          : data.summary.switchSteel.toLocaleString()}
+                      </td>
+                      <td className="text-[#3b3a33]">
+                        {data.summary.switchAlu > 0
+                          ? `+${data.summary.switchAlu.toLocaleString()}`
+                          : data.summary.switchAlu.toLocaleString()}
+                      </td>
+                      <td
+                        className={
+                          data.summary.switchPaybackDays === null
+                            ? "text-[#525046]"
+                            : data.summary.switchPaybackDays <= 7
+                            ? "bg-[#e7f5ea] text-[#135e28]"
+                            : data.summary.switchPaybackDays <= 30
+                            ? "bg-[#fef4db] text-[#9a4d00]"
+                            : "bg-[#fceaea] text-[#990000]"
+                        }
+                      >
+                        {data.summary.switchPaybackDays === null
+                          ? "—"
+                          : data.summary.switchPaybackDays === 0
+                          ? "Instant (Refund)"
+                          : `${data.summary.switchPaybackDays} days`}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
                 {data.summary.joinedNotes.length > 0 && (
                   <div className="border border-[#9c9888] bg-[#f9f6ea] px-2.5 py-1.5 font-mono-data text-[10px] text-[#3b3a33]">
                     <strong>CONVENIENCE JOIN APPLIED:</strong>{" "}
