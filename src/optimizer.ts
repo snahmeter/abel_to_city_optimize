@@ -564,6 +564,7 @@ export function buildPnwJsonString(infra: number, b: BuildMap): string {
 }
 
 function isPowered(build: BuildMap, infra: number): boolean {
+  if (infra <= 0) return false;
   const cap =
     (build.nuclear_power || 0) * 2000 +
     (build.coal_power || 0) * 500 +
@@ -619,46 +620,58 @@ export function evaluateCity(
     comm = Math.min(comm, maxComm);
   }
 
-  let mfgPoll =
-    (build.oil_refinery || 0) * 32 +
-    (build.steel_mill || 0) * 40 +
-    (build.aluminum_refinery || 0) * 40 +
-    (build.munitions_factory || 0) * 32;
-  if (hasGt) mfgPoll *= 0.75;
+  let mfgPoll = 0;
+  let poweredOtherPoll = 0;
+  if (powered) {
+    mfgPoll =
+      (build.oil_refinery || 0) * 32 +
+      (build.steel_mill || 0) * 40 +
+      (build.aluminum_refinery || 0) * 40 +
+      (build.munitions_factory || 0) * 32;
+    if (hasGt) mfgPoll *= 0.75;
+
+    poweredOtherPoll =
+      (build.coal_power || 0) * 8 +
+      (build.oil_power || 0) * 6 +
+      (build.police_station || 0) * 1 +
+      (build.hospital || 0) * 4 +
+      (build.shopping_mall || 0) * 2 +
+      (build.stadium || 0) * 5;
+  }
 
   const rawPoll =
-    (build.coal_power || 0) * 8 +
-    (build.oil_power || 0) * 6 +
     (build.coal_mine || 0) * 12 +
     (build.oil_well || 0) * 12 +
     (build.uranium_mine || 0) * 20 +
     (build.iron_mine || 0) * 12 +
     (build.bauxite_mine || 0) * 12 +
     (build.lead_mine || 0) * 12 +
-    (build.farm || 0) * (hasGt ? 1 : 2) +
-    (build.police_station || 0) * 1 +
-    (build.hospital || 0) * 4 +
-    (build.shopping_mall || 0) * 2 +
-    (build.stadium || 0) * 5;
+    (build.farm || 0) * (hasGt ? 1 : 2);
 
-  const pollution = Math.max(
-    0,
-    rawPoll + mfgPoll - (build.recycling_center || 0) * recRed - (build.subway || 0) * subRed
-  );
+  const pollReduction = powered
+    ? (build.recycling_center || 0) * recRed + (build.subway || 0) * subRed
+    : 0;
+  const pollution = Math.max(0, rawPoll + poweredOtherPoll + mfgPoll - pollReduction);
 
   const density = basePop / (land + 0.001);
-  const disease = Math.max(
-    0,
-    (density * density * 0.01 - 25) / 100 +
-      basePop / 100000 +
-      pollution * 0.05 -
-      (build.hospital || 0) * hospRed
+  const disease = Math.min(
+    100,
+    Math.max(
+      0,
+      (density * density * 0.01 - 25) / 100 +
+        basePop / 100000 +
+        pollution * 0.05 -
+        (powered ? (build.hospital || 0) * hospRed : 0)
+    )
   );
   const diseaseDeaths = (disease / 100) * basePop;
 
-  const crime = Math.max(
-    0,
-    ((103 - comm) ** 2 + basePop) / 111111 - (build.police_station || 0) * polRed
+  const crime = Math.min(
+    100,
+    Math.max(
+      0,
+      ((103 - comm) ** 2 + basePop) / 111111 - (powered ? (build.police_station || 0) * polRed : 0)
+    )
   );
   const crimeDeaths = crime > 0 ? Math.max((crime / 10) * basePop - 25, 0) : 0;
 
@@ -687,7 +700,9 @@ export function evaluateCity(
     const farmBonus = 1 + (0.5 * (farms - 1)) / 19;
     const landDiv = hasMi ? 400 : 500;
     const effRad = radPenalty * (hasFs ? 0.85 : 1);
-    const foodOut = farms * (land / landDiv) * 12 * farmBonus * Math.max(0, 1 - effRad);
+    const continentFarmMult = continent === "an" ? 0.5 : 1.0;
+    const foodOut =
+      farms * (land / landDiv) * 12 * farmBonus * continentFarmMult * Math.max(0, 1 - effRad);
     resNet += foodOut * (prices.food || 74);
   }
 
@@ -725,14 +740,15 @@ export function evaluateCity(
   let fuelCost = 0;
   if (powered) {
     let remInfra = infra;
+    // Official PnW fixed power priority: Wind -> Nuclear -> Oil -> Coal
+    const winds = build.wind_power || 0;
+    if (winds > 0 && remInfra > 0) remInfra = Math.max(0, remInfra - winds * 250);
     const nukes = build.nuclear_power || 0;
-    if (nukes > 0) {
+    if (nukes > 0 && remInfra > 0) {
       const cov = Math.min(remInfra, nukes * 2000);
       fuelCost += Math.ceil(cov / 1000) * 3.0 * (prices.uranium || 4000);
       remInfra -= cov;
     }
-    const winds = build.wind_power || 0;
-    if (winds > 0 && remInfra > 0) remInfra = Math.max(0, remInfra - winds * 250);
     const oils = build.oil_power || 0;
     if (oils > 0 && remInfra > 0) {
       const cov = Math.min(remInfra, oils * 500);
@@ -806,8 +822,10 @@ function computeSlotProfitability(
 
   const landDiv = hasMi ? 400 : 500;
   const effRad = radPenalty * (hasFs ? 0.85 : 1);
+  const continentFarmMult = continent === "an" ? 0.5 : 1.0;
   const farmNet =
-    (land / landDiv) * 12 * 1.5 * Math.max(0, 1 - effRad) * (prices.food || 74) - 300 * upkeepMult;
+    (land / landDiv) * 12 * 1.5 * continentFarmMult * Math.max(0, 1 - effRad) * (prices.food || 74) -
+    300 * upkeepMult;
   rows.push({
     key: "farm",
     label: "Farm",
@@ -1134,9 +1152,16 @@ function policyDiscountPct(projects: Record<string, boolean>): number {
   return 0.05 * polMult; // 5%, 7.5% (GSA), or 8.75% (GSA + BDA)
 }
 
-function nextCityCost(numCities: number, projects: Record<string, boolean>): number {
-  const x = numCities;
-  const base = 50000 * (x - 1) ** 3 + 150000 * x + 75000;
+function nextCityCost(
+  numCities: number,
+  projects: Record<string, boolean>,
+  cityAverage: number
+): number {
+  const x = numCities + 1;
+  const shifted = x - cityAverage / 4;
+  const formulaA = 100_000 * Math.pow(shifted, 3) + 150_000 * shifted + 75_000;
+  const formulaB = 100_000 * x * x;
+  const base = Math.max(formulaA, formulaB);
   // Assume player switches to Manifest Destiny before buying a city
   return Math.round(base * (1 - policyDiscountPct(projects)));
 }
@@ -1485,7 +1510,7 @@ export function runClientOptimization(
   const taxMult = Math.max(0, 1 - opts.taxPct / 100);
 
   const recs: OptimizationOutput["recommendations"] = [];
-  const ncCost = nextCityCost(numCities, projects);
+  const ncCost = nextCityCost(numCities, projects, bundle.cityAverage || 45);
   recs.push({
     key: "next_city",
     name: `Buy City #${numCities + 1}`,
@@ -1888,6 +1913,107 @@ export function runClientOptimization(
     });
   }
 
+  // Military Research Capacity ROI (only for tracks with level >= 1 and < 20; assumes max unit capacity)
+  const mr = n.military_research;
+  if (mr) {
+    const gCap = Number(mr.ground_capacity || 0);
+    const gCost = Number(mr.ground_cost || 0);
+    const aCap = Number(mr.air_capacity || 0);
+    const aCost = Number(mr.air_cost || 0);
+    const nCap = Number(mr.naval_capacity || 0);
+    const nCost = Number(mr.naval_cost || 0);
+    const totalMr = gCap + gCost + aCap + aCost + nCap + nCost;
+    const docMult = projects.military_doctrine ? 0.95 : 1.0;
+
+    const mrNextCost = (branchTotalAfter: number, newTrackLevel: number): number => {
+      const N = totalMr + 1;
+      const T = branchTotalAfter;
+      const L = newTrackLevel;
+      const money = 0.6 * (1_000_000 * N + 3750 * Math.pow(N, 2.75)) * docMult;
+      const food = 10_000 * L * docMult;
+      const gms =
+        (100 * T + 500 * Math.round(T / 5) + 1000 * Math.round(T / 10) + 2000 * Math.round(T / 20)) *
+        docMult;
+      const alu =
+        (400 * T + 1000 * Math.round(T / 5) + 2000 * Math.round(T / 10) + 4000 * Math.round(T / 20)) *
+        docMult;
+      return (
+        money +
+        food * (prices.food || 74) +
+        gms * ((prices.gasoline || 0) + (prices.munitions || 0) + (prices.steel || 0)) +
+        alu * (prices.aluminum || 0)
+      );
+    };
+
+    const impMult =
+      domesticPolicy === "IMPERIALISM"
+        ? 1 -
+          0.05 *
+            (1 +
+              (projects.government_support_agency ? 0.5 : 0) +
+              (projects.bureau_of_domestic_affairs ? 0.25 : 0))
+        : 1.0;
+
+    const totalBarracks = cities.reduce((s, c) => s + (c.optimal.powered ? c.optimalBuild.barracks || 0 : 0), 0);
+    const totalFactories = cities.reduce((s, c) => s + (c.optimal.powered ? c.optimalBuild.factory || 0 : 0), 0);
+    const totalHangars = cities.reduce((s, c) => s + (c.optimal.powered ? c.optimalBuild.hangar || 0 : 0), 0);
+    const totalDrydocks = cities.reduce((s, c) => s + (c.optimal.powered ? c.optimalBuild.drydock || 0 : 0), 0);
+    const docTag = projects.military_doctrine ? " · incl. -5% Mil. Doctrine" : "";
+
+    if (aCap >= 1 && aCap < 20) {
+      const maxPlanes = totalHangars > 0 ? totalHangars * 15 + aCap * 15 : 0;
+      const cost = mrNextCost(aCap + aCost + 1, aCap + 1);
+      const dailyGain = maxPlanes * 30 * impMult;
+      recs.push({
+        key: "mr_air_capacity",
+        name: `Air Capacity Lvl ${aCap + 1} (${aCap} → ${aCap + 1})`,
+        category: "RESEARCH",
+        cost: Math.round(cost),
+        dailyGain: Math.round(dailyGain),
+        paybackDays: dailyGain > 0 ? Math.round((cost / dailyGain) * 10) / 10 : null,
+        eligible: Boolean(projects.military_research_center),
+        note: `Peacetime upkeep saved at max ${maxPlanes.toLocaleString()} planes (-$30/plane/d) + +15 cap${docTag}.`,
+      });
+    }
+
+    if (gCap >= 1 && gCap < 20) {
+      const maxSoldiers = totalBarracks > 0 ? totalBarracks * 3000 + gCap * 3000 : 0;
+      const maxTanks = totalFactories > 0 ? totalFactories * 250 + gCap * 250 : 0;
+      const cost = mrNextCost(gCap + gCost + 1, gCap + 1);
+      const soldierFoodSaved =
+        maxSoldiers *
+        (1 / (750 + 20 * gCap) - 1 / (750 + 20 * (gCap + 1))) *
+        (prices.food || 74);
+      const dailyGain = (maxSoldiers * 0.04 + maxTanks * 2.0) * impMult + soldierFoodSaved;
+      recs.push({
+        key: "mr_ground_capacity",
+        name: `Ground Capacity Lvl ${gCap + 1} (${gCap} → ${gCap + 1})`,
+        category: "RESEARCH",
+        cost: Math.round(cost),
+        dailyGain: Math.round(dailyGain),
+        paybackDays: dailyGain > 0 ? Math.round((cost / dailyGain) * 10) / 10 : null,
+        eligible: Boolean(projects.military_research_center),
+        note: `Peacetime upkeep saved at max ${maxSoldiers.toLocaleString()} soldiers & ${maxTanks.toLocaleString()} tanks${docTag}.`,
+      });
+    }
+
+    if (nCap >= 1 && nCap < 20) {
+      const maxShips = totalDrydocks > 0 ? totalDrydocks * 5 + nCap * 5 : 0;
+      const cost = mrNextCost(nCap + nCost + 1, nCap + 1);
+      const dailyGain = maxShips * 60 * impMult;
+      recs.push({
+        key: "mr_naval_capacity",
+        name: `Naval Capacity Lvl ${nCap + 1} (${nCap} → ${nCap + 1})`,
+        category: "RESEARCH",
+        cost: Math.round(cost),
+        dailyGain: Math.round(dailyGain),
+        paybackDays: dailyGain > 0 ? Math.round((cost / dailyGain) * 10) / 10 : null,
+        eligible: Boolean(projects.military_research_center),
+        note: `Peacetime upkeep saved at max ${maxShips.toLocaleString()} ships (-$60/ship/d) + +5 cap${docTag}.`,
+      });
+    }
+  }
+
   recs.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
     return (a.paybackDays ?? 999999) - (b.paybackDays ?? 999999);
@@ -2048,6 +2174,11 @@ export interface TierAuditRow {
   avgInfra: number;
   avgLand: number;
   avgMmr: string;
+  mrDisplay: string;
+  mrTotal: number;
+  mrTooltip: string;
+  unitFillPct: number | null;
+  unitFillTooltip: string;
   currentDailyNet: number;
   approxOptDailyNet: number;
   dailyLoss: number;
@@ -2113,6 +2244,18 @@ export function runTierAudit(
     let sumF = 0;
     let sumH = 0;
     let sumD = 0;
+    let pwrB = 0;
+    let pwrF = 0;
+    let pwrH = 0;
+    let pwrD = 0;
+    let sumCrime = 0;
+    let sumDisease = 0;
+    let emptySlotsTotal = 0;
+    let dirtyPowerCities = 0;
+    let sumCurFarms = 0;
+    let sumOptFarms = 0;
+    let optEvaluatedCities = 0;
+    let sumUnboostedMfg = 0;
 
     // Cache representative optimal build per (slots, landBucket500, mmr) within this nation
     const bucketCache = new Map<string, BuildMap>();
@@ -2157,13 +2300,45 @@ export function runTierAudit(
       );
       currentNet += curEval.netProfit;
       sumComm += curEval.commerce;
+      sumCrime += curEval.crime;
+      sumDisease += curEval.disease;
       maxComm = curEval.maxCommerce;
-      if (!curEval.powered) unpoweredCount += 1;
+      if (!curEval.powered) {
+        unpoweredCount += 1;
+      } else {
+        pwrB += b;
+        pwrF += f;
+        pwrH += h;
+        pwrD += d;
+      }
 
       const pwr = optimalPowerForInfra(infra);
       const minNeeded = b + f + h + d + pwr.nuclear_power + pwr.wind_power;
       const isDamaged = impTotal > slots || slots < minNeeded;
       if (isDamaged) damagedCount += 1;
+      if (!isDamaged && slots > impTotal) {
+        emptySlotsTotal += slots - impTotal;
+      }
+
+      // Dirty/wasteful power check: Coal/Oil at >=1000 infra or more power slots than optimal
+      const curPowerPlants =
+        (curBuild.nuclear_power || 0) +
+        (curBuild.coal_power || 0) +
+        (curBuild.oil_power || 0) +
+        (curBuild.wind_power || 0);
+      const optPowerPlants = pwr.nuclear_power + pwr.wind_power;
+      if (
+        (infra >= 1000 && ((curBuild.coal_power || 0) > 0 || (curBuild.oil_power || 0) > 0)) ||
+        curPowerPlants > optPowerPlants
+      ) {
+        dirtyPowerCities += 1;
+      }
+
+      // Unboosted manufacturing check (running mfg buildings without their matching project)
+      if (!projects.iron_works) sumUnboostedMfg += curBuild.steel_mill || 0;
+      if (!projects.bauxite_works) sumUnboostedMfg += curBuild.aluminum_refinery || 0;
+      if (!projects.emergency_gasoline_reserve) sumUnboostedMfg += curBuild.oil_refinery || 0;
+      if (!projects.arms_stockpile) sumUnboostedMfg += curBuild.munitions_factory || 0;
 
       if (opts.skipLowInfra && isDamaged) {
         approxOptNet += curEval.netProfit;
@@ -2204,10 +2379,15 @@ export function runTierAudit(
         opts.taxPct
       );
       approxOptNet += Math.max(curEval.netProfit, optEval.netProfit);
+      sumCurFarms += curBuild.farm || 0;
+      sumOptFarms += optBuild.farm || 0;
+      optEvaluatedCities += 1;
     }
 
     const cnt = rawCities.length;
     const avgComm = Math.round(sumComm / cnt);
+    const avgCrime = Math.round((sumCrime / cnt) * 10) / 10;
+    const avgDisease = Math.round((sumDisease / cnt) * 10) / 10;
     const dailyLoss = Math.max(0, approxOptNet - currentNet);
     const effPct =
       approxOptNet > 0
@@ -2217,7 +2397,69 @@ export function runTierAudit(
     const flags: string[] = [];
     if (unpoweredCount > 0) flags.push(`${unpoweredCount} Unpowered`);
     if (avgComm < maxComm - 8) flags.push(`Low Comm (${avgComm}%/${maxComm}%)`);
+    if (optEvaluatedCities > 0) {
+      const avgCurFarms = sumCurFarms / optEvaluatedCities;
+      const avgOptFarms = sumOptFarms / optEvaluatedCities;
+      if (avgCurFarms - avgOptFarms >= 2) {
+        flags.push(`Unprofitable Farms (${Math.round(avgCurFarms)}/c)`);
+      }
+    }
+    if (avgCrime >= 0.5) flags.push(`High Crime (${avgCrime}%)`);
+    if (avgDisease >= 4.0) flags.push(`High Disease (${avgDisease}%)`);
+    if (emptySlotsTotal >= 5) flags.push(`Empty Slots (${emptySlotsTotal})`);
+    if (dirtyPowerCities >= Math.max(2, Math.ceil(cnt * 0.25))) flags.push(`Dirty/Extra Power`);
+    if (sumUnboostedMfg / cnt >= 3) flags.push(`Unboosted Mfg`);
     if (damagedCount > 0) flags.push(`${damagedCount} Low-Infra`);
+
+    const mr = n.military_research;
+    const gCap = Number(mr?.ground_capacity || 0);
+    const gCost = Number(mr?.ground_cost || 0);
+    const aCap = Number(mr?.air_capacity || 0);
+    const aCost = Number(mr?.air_cost || 0);
+    const nCap = Number(mr?.naval_capacity || 0);
+    const nCost = Number(mr?.naval_cost || 0);
+    const mrTotal = gCap + gCost + aCap + aCost + nCap + nCost;
+    const mrDisplay = `${gCap} ${gCost} ${aCap} ${aCost} ${nCap} ${nCost}`;
+    const mrTooltip = `Ground Cap/Eff: ${gCap}/${gCost} · Air Cap/Eff: ${aCap}/${aCost} · Naval Cap/Eff: ${nCap}/${nCost} (Total: ${mrTotal})`;
+
+    const maxSoldiers = pwrB > 0 ? pwrB * 3000 + gCap * 3000 : 0;
+    const maxTanks = pwrF > 0 ? pwrF * 250 + gCap * 250 : 0;
+    const maxPlanes = pwrH > 0 ? pwrH * 15 + aCap * 15 : 0;
+    const maxShips = pwrD > 0 ? pwrD * 5 + nCap * 5 : 0;
+
+    const unitParts: number[] = [];
+    const tipParts: string[] = [];
+    const curSoldiers = Number(n.soldiers || 0);
+    const curTanks = Number(n.tanks || 0);
+    const curPlanes = Number(n.aircraft || 0);
+    const curShips = Number(n.ships || 0);
+
+    if (maxSoldiers > 0) {
+      const pct = Math.min(100, (curSoldiers / maxSoldiers) * 100);
+      unitParts.push(pct);
+      tipParts.push(`Soldiers: ${pct.toFixed(1)}% (${curSoldiers.toLocaleString()}/${maxSoldiers.toLocaleString()})`);
+    }
+    if (maxTanks > 0) {
+      const pct = Math.min(100, (curTanks / maxTanks) * 100);
+      unitParts.push(pct);
+      tipParts.push(`Tanks: ${pct.toFixed(1)}% (${curTanks.toLocaleString()}/${maxTanks.toLocaleString()})`);
+    }
+    if (maxPlanes > 0) {
+      const pct = Math.min(100, (curPlanes / maxPlanes) * 100);
+      unitParts.push(pct);
+      tipParts.push(`Planes: ${pct.toFixed(1)}% (${curPlanes.toLocaleString()}/${maxPlanes.toLocaleString()})`);
+    }
+    if (maxShips > 0) {
+      const pct = Math.min(100, (curShips / maxShips) * 100);
+      unitParts.push(pct);
+      tipParts.push(`Ships: ${pct.toFixed(1)}% (${curShips.toLocaleString()}/${maxShips.toLocaleString()})`);
+    }
+    const unitFillPct =
+      unitParts.length > 0
+        ? Math.round((unitParts.reduce((s, p) => s + p, 0) / unitParts.length) * 10) / 10
+        : null;
+    const unitFillTooltip =
+      tipParts.length > 0 ? tipParts.join(" · ") : "No powered military buildings";
 
     rows.push({
       nationId: Number(n.id),
@@ -2228,6 +2470,11 @@ export function runTierAudit(
       avgInfra: Math.round(sumInfra / cnt),
       avgLand: Math.round(sumLand / cnt),
       avgMmr: `${Math.round(sumB / cnt)}${Math.round(sumF / cnt)}${Math.round(sumH / cnt)}${Math.round(sumD / cnt)}`,
+      mrDisplay,
+      mrTotal,
+      mrTooltip,
+      unitFillPct,
+      unitFillTooltip,
       currentDailyNet: Math.round(currentNet),
       approxOptDailyNet: Math.round(approxOptNet),
       dailyLoss: Math.round(dailyLoss),

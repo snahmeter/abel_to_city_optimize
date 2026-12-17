@@ -161,7 +161,14 @@ export default function App() {
   const [tierLoading, setTierLoading] = useState(false);
   const [tierError, setTierError] = useState<string | null>(null);
   const [tierSortKey, setTierSortKey] = useState<
-    "efficiencyPct" | "dailyLoss" | "currentDailyNet" | "numCities" | "avgInfra" | "leaderName"
+    | "efficiencyPct"
+    | "dailyLoss"
+    | "currentDailyNet"
+    | "numCities"
+    | "avgInfra"
+    | "leaderName"
+    | "mrTotal"
+    | "unitFillPct"
   >("efficiencyPct");
   const [tierSortAsc, setTierSortAsc] = useState(true);
 
@@ -265,7 +272,9 @@ export default function App() {
           ? a.leaderName.localeCompare(b.leaderName)
           : b.leaderName.localeCompare(a.leaderName);
       }
-      const diff = a[tierSortKey] - b[tierSortKey];
+      const av = a[tierSortKey] ?? -1;
+      const bv = b[tierSortKey] ?? -1;
+      const diff = av - bv;
       return tierSortAsc ? diff : -diff;
     });
   }, [tierAudit, tierSortKey, tierSortAsc]);
@@ -322,7 +331,15 @@ export default function App() {
   };
 
   const toggleTierSort = (
-    key: "efficiencyPct" | "dailyLoss" | "currentDailyNet" | "numCities" | "avgInfra" | "leaderName"
+    key:
+      | "efficiencyPct"
+      | "dailyLoss"
+      | "currentDailyNet"
+      | "numCities"
+      | "avgInfra"
+      | "leaderName"
+      | "mrTotal"
+      | "unitFillPct"
   ) => {
     if (tierSortKey === key) {
       setTierSortAsc(!tierSortAsc);
@@ -803,6 +820,20 @@ export default function App() {
                             </th>
                             <th className="text-center">Avg MMR</th>
                             <th
+                              className="cursor-pointer text-center"
+                              title="Ground Cap, Ground Eff, Air Cap, Air Eff, Naval Cap, Naval Eff (click to sort by total levels)"
+                              onClick={() => toggleTierSort("mrTotal")}
+                            >
+                              Mil. Research {tierSortKey === "mrTotal" ? (tierSortAsc ? "▲" : "▼") : ""}
+                            </th>
+                            <th
+                              className="cursor-pointer text-right"
+                              title="Average % of max unit capacity filled across powered military buildings"
+                              onClick={() => toggleTierSort("unitFillPct")}
+                            >
+                              Units % {tierSortKey === "unitFillPct" ? (tierSortAsc ? "▲" : "▼") : ""}
+                            </th>
+                            <th
                               className="cursor-pointer text-right"
                               onClick={() => toggleTierSort("efficiencyPct")}
                             >
@@ -847,6 +878,26 @@ export default function App() {
                                 {r.avgInfra.toLocaleString()}
                               </td>
                               <td className="text-center font-mono-data">{r.avgMmr}</td>
+                              <td
+                                className="text-center font-mono-data text-[10px] whitespace-nowrap"
+                                title={r.mrTooltip}
+                              >
+                                {r.mrDisplay}
+                              </td>
+                              <td
+                                className={`text-right font-mono-data font-bold whitespace-nowrap ${
+                                  r.unitFillPct === null
+                                    ? "text-[#525046]"
+                                    : r.unitFillPct < 50
+                                    ? "text-[#990000]"
+                                    : r.unitFillPct < 90
+                                    ? "text-[#9a4d00]"
+                                    : "text-[#135e28]"
+                                }`}
+                                title={r.unitFillTooltip}
+                              >
+                                {r.unitFillPct !== null ? `${r.unitFillPct.toFixed(1)}%` : "—"}
+                              </td>
                               <td className="text-right font-mono-data font-bold">
                                 <span
                                   className={`inline-block px-1.5 py-0.5 ${
@@ -1197,7 +1248,7 @@ export default function App() {
 
               <div className="old-panel lg:col-span-7">
                 <div className="old-panel-header">
-                  PROJECT &amp; EXPANSION ROI ADVISOR (UNOWNED PROJECTS VS. NEXT CITY)
+                  PROJECT &amp; EXPANSION ROI
                 </div>
                 <div className="p-2 overflow-x-auto max-h-80 overflow-y-auto">
                   <table className="old-table">
@@ -1227,6 +1278,11 @@ export default function App() {
                             {r.category === "LAND" && (
                               <span className="mr-1 bg-[#7a5a1c] px-1 py-0.5 font-mono-data text-[9px] text-white">
                                 LAND
+                              </span>
+                            )}
+                            {r.category === "RESEARCH" && (
+                              <span className="mr-1 bg-[#5a2d5a] px-1 py-0.5 font-mono-data text-[9px] text-white">
+                                MR
                               </span>
                             )}
                             {r.name}
